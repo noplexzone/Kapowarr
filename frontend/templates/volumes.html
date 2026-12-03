@@ -109,13 +109,13 @@
 	<details id="library-filter-options">
 		<summary>Custom filters</summary>
 		<form id="library-filter-form">
-			<label>Publisher <input name="publisher" type="text"></label>
+			<label>Publisher <input name="publisher" type="text" maxlength="255"></label>
 			<label>Year <input name="year" type="number" min="1" max="9999"></label>
 			<label>Root folder <select name="root"><option value="">Any</option></select></label>
 			<label><input name="missing" type="checkbox"> Missing issues</label>
 			<button type="submit">Apply</button>
 			<label>Filter name <input name="name" type="text" maxlength="60"></label>
-			<button type="submit" value="save">Save filter</button>
+			<button type="submit" value="save" disabled>Save filter</button>
 			<button id="delete-saved-filter" type="button" disabled>Delete saved filter</button>
 		</form>
 	</details>

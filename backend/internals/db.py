@@ -384,6 +384,21 @@ CREATE TABLE IF NOT EXISTS root_folders(
     id INTEGER PRIMARY KEY,
     folder VARCHAR(254) UNIQUE NOT NULL
 );
+CREATE TABLE IF NOT EXISTS library_filters(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL UNIQUE,
+    builtin TEXT NOT NULL,
+    publisher TEXT NOT NULL,
+    year INTEGER,
+    root INTEGER,
+    missing BOOL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS library_filters_root_removed
+AFTER DELETE ON root_folders
+BEGIN
+    UPDATE library_filters SET root = -OLD.id WHERE root = OLD.id;
+END;
 CREATE TABLE IF NOT EXISTS volumes(
     id INTEGER PRIMARY KEY,
     comicvine_id INTEGER NOT NULL,

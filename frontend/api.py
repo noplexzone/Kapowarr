@@ -36,6 +36,9 @@ from backend.implementations.blocklist import (add_to_blocklist,
                                                delete_blocklist_entry,
                                                get_blocklist,
                                                get_blocklist_entry)
+from backend.implementations.library_filters import (delete_library_filter,
+                                                     list_library_filters,
+                                                     save_library_filter)
 from backend.implementations.comicvine import ComicVine
 from backend.implementations.conversion import preview_mass_convert
 from backend.implementations.converters import ConvertersManager
@@ -1058,6 +1061,29 @@ def api_volumes():
         )
         volume_info = Library.get_volume(volume_id).get_public_data()
         return return_api(volume_info, code=201)
+
+
+@api.route('/library/filters', methods=['GET', 'POST'])
+@error_handler
+@auth
+def api_library_filters():
+    if request.method == 'GET':
+        return return_api(list_library_filters())
+    return return_api(save_library_filter(request.get_json(silent=True)), code=201)
+
+
+@api.route('/library/filters/<int:id>', methods=['PUT', 'DELETE'])
+@error_handler
+@auth
+def api_library_filter(id: int):
+    if id <= 2**53 - 1:
+        if request.method == 'PUT':
+            saved = save_library_filter(request.get_json(silent=True), id)
+            if saved is not None:
+                return return_api(saved)
+        elif delete_library_filter(id):
+            return return_api({})
+    return return_api({'id': id}, error='LibraryFilterNotFound', code=404)
 
 
 @api.route('/volumes/stats', methods=['GET'])

@@ -13,6 +13,12 @@ There are two ways you can add volumes: manually or by importing existing media 
 5. Optionally enable immediately downloading missing issues once the volume is added by checking the checkbox next to the 'Add Volume' button.
 5. Click 'Add Volume' to add it to your library. Done!
 
+## Saved library filters
+
+On the library page, open **Custom filters** to combine publisher, year, root folder, and missing monitored issues with the toolbar's built-in filter. **Apply** runs the filter without saving it. Enter a name and click **Save filter** to make it available from **Saved filter** in any browser connected to the same Kapowarr instance. Select a preset to apply it, then use **Update filter** to save edits (including a new name) or **Delete saved filter** to remove it. Search text and sort order are independent of presets.
+
+Old browser-only presets remain under **This browser only**. Select one and click **Save to library** to copy it to the server. A preset with a removed root folder matches no series until you edit its root. **Update Filtered** refreshes only the matching series and is unavailable when there are no matches.
+
 ## Managing the volume
 
 Once you have added volumes to your library, you can click on one to view it. Here you can manage your volume.

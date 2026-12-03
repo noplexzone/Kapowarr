@@ -16,7 +16,7 @@ function addQueueEntry(api_key, obj) {
 	entry.dataset.type = obj.type;
 	QEls.queue.appendChild(entry);
 
-	const title = entry.querySelector('a:first-of-type');
+	const title = entry.querySelector('td:nth-child(2) a');
 	title.innerText = obj.title;
 	title.href = `${url_base}/volumes/${obj.volume_id}`;
 
@@ -78,13 +78,15 @@ function updateQueueEntry(obj) {
 	tr.querySelector('.queue-status').innerText = missing ? 'Not Found in SABnzbd'
 		: obj.status === 'needs import' ? 'Needs Import' : obj.status.charAt(0).toUpperCase() + obj.status.slice(1);
 	tr.querySelector('.import-dl').hidden = tr.dataset.type !== 'sabnzbd' || obj.status !== 'needs import';
+	tr.querySelector('.mapping-help').hidden = tr.dataset.type !== 'sabnzbd'
+		|| obj.status !== 'needs import' || !obj.mapping_blocked;
 	if (tr.dataset.type === 'sabnzbd') {
 		tr.querySelector('.blocklist-dl').hidden = obj.status !== 'failed' || !obj.failure_message;
 	}
 	if (!tr.querySelector('.import-dl').disabled) {
 		let message = obj.warning_message || obj.failure_message || '';
 		if (obj.status === 'needs import') {
-			message = obj.import_message || 'Click Import to check or retry this job.';
+			message = obj.import_message || 'Click Retry Import to check this job again.';
 		} else if (missing) {
 			message = 'This job is not in the SABnzbd queue or history. Kapowarr will keep checking.';
 		} else if (tr.dataset.type === 'sabnzbd' && obj.status === 'status unavailable') {
@@ -128,6 +130,9 @@ async function importCompleted(id, apiKey, entry) {
 	} catch (error) {
 		const data = await error.json?.().catch(() => null);
 		message.textContent = data?.result?.message || 'Import not confirmed. Check Activity and the library before retrying.';
+		if (data?.error === 'CompletedImportBlocked') {
+			entry.querySelector('.mapping-help').hidden = !data.result?.mapping_blocked;
+		}
 	} finally {
 		button.disabled = false;
 	}

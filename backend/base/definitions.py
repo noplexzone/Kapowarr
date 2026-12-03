@@ -644,6 +644,17 @@ class DownloadState(BaseEnum):
     "Download was stopped because Kapowarr is shutting down"
 
 
+class SABImportPathBlocker(BaseEnum):
+    """Known mapping errors, stored as safe messages in the queue."""
+
+    MISSING_MAPPING = 'Add a Remote Path Mapping for this SABnzbd completed folder.'
+    UNREADABLE_OUTPUT = 'The mapped SABnzbd output is missing or unreadable. Check the local path and permissions.'
+
+    @classmethod
+    def matches(cls, message: Union[str, None]) -> bool:
+        return any(message == blocker.value for blocker in cls)
+
+
 RAR_EXECUTABLES = {
     OSType.LINUX: "rar_linux_64",
     OSType.MACOS: "rar_bsd_64",

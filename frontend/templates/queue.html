@@ -10,7 +10,11 @@
 
 {% block pre_build_rows %}
 <tr class="queue-entry">
-	<td class="status-column"><span class="queue-status"></span><small class="import-message" aria-live="polite"></small></td>
+	<td class="status-column">
+		<span class="queue-status"></span>
+		<small class="import-message" aria-live="polite"></small>
+		<a class="mapping-help" href="{{ url_for('ui.ui_download_clients', _anchor='remote-path-mappings') }}" hidden>Remote Path Mappings</a>
+	</td>
 	<td>
 		<a href="" target="_blank"></a>
 	</td>
@@ -21,7 +25,7 @@
 	<td class="number-column"></td>
 	<td class="number-column"></td>
 	<td class="option-column">
-		<button type="button" class="import-dl" hidden>Import</button>
+		<button type="button" class="import-dl" hidden>Retry Import</button>
         <button title="Move download up" class="move-up-dl">
 			<img src="{{ url_for('static', filename='img/arrow_up.svg') }}">
         </button>

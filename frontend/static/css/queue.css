@@ -51,6 +51,11 @@ th, td {
 	width: clamp(7.5rem, 11vw, 10rem);
 }
 
+.mapping-help:not([hidden]) {
+	display: block;
+	margin-top: .25rem;
+}
+
 .number-column {
 	width: 6.5rem;
 }

@@ -5,7 +5,7 @@ from typing import Any, Dict, Optional, Tuple, Union
 from backend.base.custom_exceptions import ClientNotWorking, CredentialInvalid, IssueNotFound
 from backend.base.definitions import (DownloadClientIdentifier, DownloadService,
                                       DownloadState, ExternalDownload,
-                                      ExternalDownloadClient)
+                                      ExternalDownloadClient, SABImportPathBlocker)
 from backend.implementations.download_client_manager import DownloadClients
 from backend.implementations.download_clients.base import BaseDirectDownload
 from backend.implementations.volumes import Issue
@@ -110,6 +110,7 @@ class SABnzbdDownload(ExternalDownload, BaseDirectDownload):
     def as_dict(self):
         return {**super().as_dict(), 'client': self.external_client.id,
                 'import_message': self.import_message, 'failure_message': self.failure_message,
+                'mapping_blocked': SABImportPathBlocker.matches(self.import_message),
                 'warning_message': self.warning_message}
 
     def __repr__(self) -> str:

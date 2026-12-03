@@ -21,7 +21,7 @@ from waitress.server import create_server
 from waitress.task import ThreadedTaskDispatcher as TTD
 from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
-from backend.base.definitions import (Constants, StartType, StartTypeHandler,
+from backend.base.definitions import (Constants, SABImportPathBlocker, StartType, StartTypeHandler,
                                       WebSocketEvent, WebSocketEventType)
 from backend.base.files import folder_path
 from backend.base.helpers import Singleton
@@ -429,6 +429,7 @@ class QueueStatusEvent(WebSocketEvent):
             "speed": self.download.speed,
             "progress": self.download.progress,
             "import_message": self.import_message,
+            "mapping_blocked": SABImportPathBlocker.matches(self.import_message),
             "failure_message": self.failure_message,
             "warning_message": self.warning_message
         }

@@ -117,6 +117,7 @@ def import_after_restart(db_file: str, queue_id: str, job_id: str, mode: str) ->
                         blocked, = queue()
                         assert str(blocked['id']) == queue_id
                         assert 'Nothing was overwritten' in blocked['import_message']
+                        assert blocked['mapping_blocked'] is False
                     else:
                         wait_for(lambda: queue() == [])
                         assert mode == 'automatic', 'Expected the injected process exit'
@@ -128,6 +129,7 @@ def import_after_restart(db_file: str, queue_id: str, job_id: str, mode: str) ->
             pending = api.get('/api/activity/queue', query_string=auth)
             assert [item['status'] for item in pending.json['result']] == ['needs import']
             assert 'Remote Path Mapping' in pending.json['result'][0]['import_message']
+            assert pending.json['result'][0]['mapping_blocked'] is True
             imported = api.post(f'/api/activity/queue/{queue_id}/import', query_string=auth)
             assert imported.status_code == 200, imported.json
             assert api.get('/api/activity/queue', query_string=auth).json['result'] == []
@@ -228,7 +230,8 @@ class UsenetFlowTest(TestCase):
                 assert may_import.wait(5)
                 yield history
                 return
-            yield from [queue, history] * (3 if interrupt or not automatic else 1)
+            rechecks = 4 if not automatic and not restart else 3 if interrupt or not automatic else 1
+            yield from [queue, history] * rechecks
 
         with TemporaryDirectory() as temp, patch.object(Singleton, '_instances', {}), \
                 patch.object(DownloadHandler, 'queue', []), \
@@ -372,6 +375,7 @@ class UsenetFlowTest(TestCase):
                             self.assertIn('Remote Path Mapping', row['import_message'])
                         self.assertEqual([item['status'] for item in pending], ['needs import'])
                         self.assertIn('Remote Path Mapping', pending[0]['import_message'])
+                        self.assertIs(pending[0]['mapping_blocked'], True)
                         self.assertEqual(api.delete(remove_route, query_string=auth,
                                                     json={'blocklist': True}).status_code, 400)
                         duplicate = api.post('/api/issues/1/download', query_string=auth, json=selection)
@@ -380,13 +384,34 @@ class UsenetFlowTest(TestCase):
                         blocked = api.post(route, query_string=auth)
                         self.assertEqual(blocked.status_code, 409, blocked.json)
                         self.assertIn('Remote Path Mapping', blocked.json['result']['message'])
+                        self.assertIs(blocked.json['result']['mapping_blocked'], True)
                         self.assertFalse((volume / filename).exists())
-                        mapping = api.post('/api/remotemapping', query_string=auth, json=mapping_data)
-                        self.assertLess(mapping.status_code, 300, mapping.json)
+                        if not restart:
+                            wrong_folder = base / 'wrong-mapping'
+                            wrong_folder.mkdir()
+                            mapping = api.post('/api/remotemapping', query_string=auth,
+                                               json={**mapping_data, 'local_path': str(wrong_folder)})
+                            self.assertLess(mapping.status_code, 300, mapping.json)
+                            still_blocked = api.post(route, query_string=auth)
+                            self.assertEqual(still_blocked.status_code, 409, still_blocked.json)
+                            self.assertIs(still_blocked.json['result']['mapping_blocked'], True)
+                            self.assertIn('missing or unreadable', still_blocked.json['result']['message'])
+                            mapping_id = mapping.json['result']['id']
+                            fixed = api.put(f'/api/remotemapping/{mapping_id}', query_string=auth,
+                                            json={'local_path': mapping_data['local_path']})
+                            self.assertEqual(fixed.status_code, 201, fixed.json)
+                            waiting, = api.get('/api/activity/queue', query_string=auth).json['result']
+                            self.assertEqual((waiting['id'], waiting['status']), (download.id, 'needs import'))
+                            self.assertFalse((volume / filename).exists())
+                        else:
+                            mapping = api.post('/api/remotemapping', query_string=auth, json=mapping_data)
+                            self.assertLess(mapping.status_code, 300, mapping.json)
                     if not failure and not automatic and not restart:
-                        imported = api.post(f'/api/activity/queue/{download.id}/import', query_string=auth)
+                        route = f'/api/activity/queue/{download.id}/import'
+                        imported = api.post(route, query_string=auth)
                         self.assertEqual(imported.status_code, 200, imported.json)
                         self.assertEqual(api.get('/api/activity/queue', query_string=auth).json['result'], [])
+                        self.assertEqual(api.post(route, query_string=auth).status_code, 404)
                 if block_release:
                     restored = run([
                         executable, '-c',
@@ -450,7 +475,8 @@ class UsenetFlowTest(TestCase):
                         self.assertIsNone(db.execute('SELECT 1 FROM download_history').fetchone())
                         self.assertIsNone(db.execute('SELECT 1 FROM issues_files').fetchone())
                     else:
-                        self.assertEqual(tuple(db.execute('SELECT issue_id, success FROM download_history').fetchone()), (1, True))
+                        result, = db.execute('SELECT issue_id, success FROM download_history').fetchall()
+                        self.assertEqual(tuple(result), (1, True))
                         self.assertEqual(tuple(db.execute('SELECT issue_id, filepath FROM issues_files JOIN files ON file_id=id').fetchone()), (1, str(volume / filename)))
                         self.assertIsNone(db.execute('SELECT 1 FROM download_queue').fetchone())
                 if failure:

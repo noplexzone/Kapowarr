@@ -10,7 +10,7 @@ from zipfile import BadZipFile, ZipFile
 
 from backend.base.custom_exceptions import ClientNotWorking, CredentialInvalid
 from backend.base.definitions import (ApiResponse, DownloadState, FileConstants,
-                                      KapowarrException, SpecialVersion)
+                                      KapowarrException, SABImportPathBlocker, SpecialVersion)
 from backend.base.file_extraction import extract_filename_data
 from backend.base.helpers import extract_year_from_date
 from backend.features.post_processing import PostProcessingContext
@@ -35,7 +35,9 @@ class CompletedImportBlocked(KapowarrException):
 
     @property
     def api_response(self) -> ApiResponse:
-        return {'code': 409, 'error': type(self).__name__, 'result': {'message': self.message}}
+        return {'code': 409, 'error': type(self).__name__, 'result': {
+            'message': self.message, 'mapping_blocked': SABImportPathBlocker.matches(self.message)
+        }}
 
 
 def _resolve_mapped_output(client_id: int, storage: str, *, allow_root: bool = False) -> Optional[Path]:
@@ -60,9 +62,14 @@ def _resolve_mapped_output(client_id: int, storage: str, *, allow_root: bool = F
 
 
 def _mapped_output(client_id: int, storage: str) -> Path:
-    local = _resolve_mapped_output(client_id, storage)
+    try:
+        local = _resolve_mapped_output(client_id, storage)
+    except OSError:
+        raise CompletedImportBlocked(SABImportPathBlocker.UNREADABLE_OUTPUT.value) from None
     if local is None:
-        raise CompletedImportBlocked('Add a Remote Path Mapping for this SABnzbd completed folder.')
+        raise CompletedImportBlocked(SABImportPathBlocker.MISSING_MAPPING.value)
+    if not access(local, (R_OK | X_OK) if local.is_dir() else R_OK):
+        raise CompletedImportBlocked(SABImportPathBlocker.UNREADABLE_OUTPUT.value)
     return local
 
 
@@ -95,7 +102,10 @@ def check_sab_import_paths() -> List[Dict[str, Any]]:
 
 def _single_archive(output: Path) -> Path:
     if output.is_dir():
-        entries = [p for p in output.iterdir() if not p.name.startswith('.')]
+        try:
+            entries = [p for p in output.iterdir() if not p.name.startswith('.')]
+        except OSError:
+            raise CompletedImportBlocked(SABImportPathBlocker.UNREADABLE_OUTPUT.value) from None
         if any(p.is_dir() or p.is_symlink() for p in entries):
             raise CompletedImportBlocked('The completed folder contains nested folders or links.')
         # SABnzbd can retain numbered RAR volumes after unpacking the comic.

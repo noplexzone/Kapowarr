@@ -883,7 +883,8 @@ class Library:
     def get_public_volumes(
         cls,
         sort: LibrarySorting = LibrarySorting.TITLE,
-        filter: Union[LibraryFilter, int, None] = None
+        filter: Union[LibraryFilter, int, None] = None,
+        descending: Union[bool, None] = None
     ) -> List[Dict[str, Any]]:
         """Get all the volumes in the library.
 
@@ -904,6 +905,15 @@ class Library:
             sql_filter = f"WHERE comicvine_id = {filter}"
         else:
             sql_filter = ''
+
+        order = sort.value
+        if descending is not None:
+            primary, _, secondary = order.partition(',')
+            if primary.endswith(' DESC'):
+                primary = primary[:-5]
+            order = primary + (' DESC' if descending else ' ASC')
+            if secondary:
+                order += ',' + secondary
 
         volumes = get_db().execute(f"""
             WITH
@@ -926,7 +936,7 @@ class Library:
                 title, year, publisher,
                 volume_number, description,
                 monitored, monitor_new_issues,
-                folder,
+                folder, root_folder,
                 (
                     SELECT COUNT(id) FROM vol_issues
                 ) AS issue_count,
@@ -944,7 +954,7 @@ class Library:
                 ) AS total_size
             FROM volumes
             {sql_filter}
-            ORDER BY {sort.value};
+            ORDER BY {order}, id;
             """
         ).fetchalldict()
 
@@ -955,7 +965,8 @@ class Library:
         cls,
         query: str,
         sort: LibrarySorting = LibrarySorting.TITLE,
-        filter: Union[LibraryFilter, None] = None
+        filter: Union[LibraryFilter, None] = None,
+        descending: Union[bool, None] = None
     ) -> List[Dict[str, Any]]:
         """Search in the library with a query.
 
@@ -976,7 +987,10 @@ class Library:
         if query.startswith(('4050-', 'cv:')):
             try:
                 cv_id = to_number_cv_id((query,))[0]
-                volumes = cls.get_public_volumes(sort, cv_id)
+                volumes = [
+                    v for v in cls.get_public_volumes(sort, filter, descending)
+                    if v['comicvine_id'] == cv_id
+                ]
 
             except ValueError:
                 volumes = []
@@ -984,7 +998,7 @@ class Library:
         else:
             volumes = [
                 v
-                for v in cls.get_public_volumes(sort, filter)
+                for v in cls.get_public_volumes(sort, filter, descending)
                 if match_title(v['title'], query, allow_contains=True)
             ]
 
@@ -1356,7 +1370,8 @@ def determine_special_version(volume_id: int) -> SpecialVersion:
 def refresh_and_scan(
     volume_id: Union[int, None] = None,
     update_websocket: bool = False,
-    allow_skipping: bool = True
+    allow_skipping: bool = True,
+    *, volume_ids: Union[Tuple[int, ...], None] = None
 ) -> None:
     """Refresh and scan one or more volumes, which means to pull metadata from
     the online database and to scan for files.
@@ -1376,9 +1391,15 @@ def refresh_and_scan(
             the metadata source reports.
             Defaults to True.
 
+        volume_ids: Explicit scope for a batch. An empty tuple refreshes nothing.
+
     Raises:
         InvalidKeyValue: The API key of the metadata source is invalid.
     """
+    scope = None if volume_ids is None else set(volume_ids)
+    if scope is not None and not scope:
+        return
+
     current_time = datetime.now()
     one_day_ago = current_time - ONE_DAY
     thirty_days_ago = current_time - THIRTY_DAYS
@@ -1411,6 +1432,7 @@ def refresh_and_scan(
     cv_to_id_fetch: Dict[int, Tuple[int, int]] = {
         e["comicvine_id"]: (e["id"], e["last_cv_fetch"])
         for e in cursor
+        if scope is None or e['id'] in scope
     }
     if not cv_to_id_fetch:
         return
@@ -1612,7 +1634,8 @@ def refresh_and_scan(
             else:
                 pool.starmap(scan_files, v_ids)
 
-        FilesDB.delete_unmatched_files()
+        if scope is None:
+            FilesDB.delete_unmatched_files()
 
     return
 

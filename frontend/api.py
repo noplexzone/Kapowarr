@@ -373,6 +373,15 @@ def api_tasks():
                 raise InvalidKeyValue('allow_skipping', allow_skipping)
             kwargs['allow_skipping'] = allow_skipping
 
+        elif TaskClass.action == 'update_volumes':
+            volume_ids = data.get('volume_ids')
+            if not isinstance(volume_ids, list) or not volume_ids or any(
+                type(volume_id) is not int or not 0 < volume_id < 2**63
+                for volume_id in volume_ids
+            ):
+                raise InvalidKeyValue('volume_ids')
+            kwargs['volume_ids'] = volume_ids
+
         task_instance = TaskClass(**kwargs)
         result = task_handler.add(task_instance)
         return return_api({'id': result}, code=201)
@@ -986,10 +995,14 @@ def api_volumes():
         query = extract_key(request, 'query', False)
         sort = extract_key(request, 'sort', False)
         filter = extract_key(request, 'filter', False)
+        direction = request.args.get('direction')
+        if direction not in (None, 'asc', 'desc'):
+            raise InvalidKeyValue('direction', direction)
+        descending = None if direction is None else direction == 'desc'
         if query:
-            volumes = Library.search(query, sort, filter)
+            volumes = Library.search(query, sort, filter, descending)
         else:
-            volumes = Library.get_public_volumes(sort, filter)
+            volumes = Library.get_public_volumes(sort, filter, descending)
 
         return return_api(volumes)
 

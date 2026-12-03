@@ -198,27 +198,103 @@ function populateLibrary(volumes, api_key) {
 	library_els.views.table.appendChild(table_fragment);
 };
 
-function fetchLibrary(api_key) {
+const updateButton = library_els.task_buttons.update_all;
+const selection = library_els.mass_edit;
+const options = library_els.view_options;
+const direction = document.querySelector('#sort-direction');
+const filterForm = document.querySelector('#library-filter-form');
+const savedMenu = document.querySelector('#saved-filter');
+const removeFilter = document.querySelector('#delete-saved-filter');
+const actionStatus = document.querySelector('#library-action-status');
+let customFilter = {};
+let matchingIds = [];
+let requestId = 0;
+let ready = false;
+let updating = false;
+let resultsQuery = '';
+
+function report(message) {
+	actionStatus.textContent = message;
+	actionStatus.classList.toggle('hidden', !message);
+}
+
+function checkboxes() {
+	return [...library_els.views.table.querySelectorAll('input[type="checkbox"]')];
+}
+
+function selectedIds() {
+	return selection.toggle.checked ? checkboxes().filter(input => input.checked)
+		.map(input => Number(input.closest('tr').dataset.id)) : [];
+}
+
+function filtered() {
+	return Boolean(resultsQuery || options.filter.value || Object.values(customFilter).some(Boolean));
+}
+
+function syncToolbar() {
+	const count = selectedIds().length;
+	selection.select_all.checked = count > 0 && count === matchingIds.length;
+	selection.select_all.indeterminate = count > 0 && count < matchingIds.length;
+	document.querySelector('#selection-count').textContent = `${count} selected`;
+	selection.button.setAttribute('aria-pressed', String(selection.toggle.checked));
+	selection.button.disabled = !ready || !matchingIds.length;
+	selection.bar.querySelectorAll('[data-action]').forEach(button => button.disabled = !ready || !count);
+	const label = selection.toggle.checked ? `Update Selected (${count})` : filtered()
+		? `Update Filtered (${matchingIds.length})` : 'Update All';
+	updateButton.querySelector('p').textContent = label;
+	updateButton.title = `${label} — refresh metadata and scan files`;
+	updateButton.setAttribute('aria-label', label);
+	updateButton.disabled = !ready || !matchingIds.length || updating ||
+		(selection.toggle.checked && !count) ||
+		library_els.search.input.value.trim() !== resultsQuery;
+}
+
+async function fetchLibrary(api_key) {
+	const id = ++requestId;
+	ready = false;
+	matchingIds = [];
+	checkboxes().forEach(input => input.checked = false);
+	syncToolbar();
 	library_els.mass_edit.progress.innerText = '';
 	showLibraryPage(library_els.pages.loading);
 
 	const params = {
 		sort: library_els.view_options.sort.value,
-		filter: library_els.view_options.filter.value
+		filter: options.filter.value,
+		direction: direction.value
 	};
-	const query = library_els.search.input.value;
+	const query = library_els.search.input.value.trim();
 	if (query !== '')
-		params.query = query;
+		params.query = encodeURIComponent(query);
 
-	fetchAPI('/volumes', api_key, params)
-	.then(json => {
-		if (json.result.length === 0) {
+	const emptyMessage = document.querySelector('#library-empty-message');
+	try {
+		const json = await fetchAPI('/volumes', api_key, params);
+		if (id !== requestId || !json) return;
+		const { publisher, year, root, missing } = customFilter;
+		const volumes = json.result.filter(volume =>
+			(!publisher || (volume.publisher || '').trim().toLowerCase() === publisher.toLowerCase()) &&
+			(!year || String(volume.year) === year) &&
+			(!root || String(volume.root_folder) === root) &&
+			(!missing || volume.issues_downloaded_monitored < volume.issue_count_monitored)
+		);
+		resultsQuery = query;
+		matchingIds = volumes.map(volume => volume.id);
+		if (!matchingIds.length) {
+			emptyMessage.textContent = filtered() ? 'No matching series' : 'Library is empty';
+			selection.toggle.checked = false;
 			showLibraryPage(library_els.pages.empty);
 		} else {
-			populateLibrary(json.result, api_key);
+			populateLibrary(volumes, api_key);
 			showLibraryPage(library_els.pages.view);
-		};
-	});
+		}
+		ready = true;
+	} catch (error) {
+		if (id !== requestId) return;
+		emptyMessage.textContent = 'Could not load the library';
+		showLibraryPage(library_els.pages.empty);
+	}
+	syncToolbar();
 };
 
 function searchLibrary() {
@@ -250,21 +326,19 @@ function fetchStats(api_key) {
 // Mass Edit
 //
 function runAction(api_key, action, args={}) {
+	const volume_ids = selectedIds();
+	if (!ready || !volume_ids.length) return;
+	ready = false;
+	syncToolbar();
 	showLibraryPage(library_els.pages.loading);
-
-	const volume_ids = [...library_els.views.table.querySelectorAll(
-		'input[type="checkbox"]:checked'
-	)].map(v => parseInt(v.parentNode.parentNode.dataset.id))
 
 	sendAPI('POST', '/masseditor', api_key, {}, {
 		'volume_ids': volume_ids,
 		'action': action,
 		'args': args
 	})
-	.then(response => {
-		library_els.mass_edit.select_all.checked = false;
-		fetchLibrary(api_key);
-	});
+	.catch(() => report('Could not complete the bulk action.'))
+	.finally(() => fetchLibrary(api_key));
 };
 
 // code run on load
@@ -273,55 +347,127 @@ const lib_options = getLocalStorage('lib_sorting', 'lib_view', 'lib_filter');
 library_els.view_options.sort.value = lib_options.lib_sorting;
 library_els.view_options.view.value = lib_options.lib_view;
 library_els.view_options.filter.value = lib_options.lib_filter;
+const defaultDirection = () => options.sort.value.startsWith('recently_') ? 'desc' : 'asc';
+direction.value = getLocalStorage('lib_direction').lib_direction || defaultDirection();
+let savedFilters = getLocalStorage('lib_saved_filters').lib_saved_filters || [];
 
-usingApiKey()
+function showSavedFilters(index = '') {
+	savedMenu.replaceChildren(new Option('No saved filter', ''));
+	savedFilters.forEach((filter, i) => savedMenu.add(new Option(filter.name, i)));
+	savedMenu.value = index;
+	removeFilter.disabled = savedMenu.value === '';
+}
+
+showSavedFilters();
+syncToolbar();
+
+pageApiKey
 .then(api_key => {
+	if (!api_key) return;
 	fetchLibrary(api_key);
 	fetchStats(api_key);
 
 	library_els.search.clear.onclick =
 		e => clearSearch(api_key);
 
-	library_els.task_buttons.update_all.onclick =
-		e => sendAPI('POST', '/system/tasks', api_key, {}, {
-			'cmd': 'update_all',
-			'allow_skipping': false
-		});
+	updateButton.onclick = async () => {
+		if (updateButton.disabled) return;
+		const selected = selectedIds();
+		const ids = selection.toggle.checked ? selected : matchingIds.slice();
+		if (!ids.length) return;
+		const scoped = selected.length > 0 || filtered();
+		updating = true;
+		report('');
+		syncToolbar();
+		try {
+			const response = await sendAPI('POST', '/system/tasks', api_key, {}, scoped
+				? { cmd: 'update_volumes', volume_ids: ids }
+				: { cmd: 'update_all', allow_skipping: false });
+			if (response) report(scoped ? `Refresh queued for ${ids.length} series.` : 'Library refresh queued.');
+		} catch (error) {
+			report('Could not queue the refresh.');
+		} finally {
+			updating = false;
+			syncToolbar();
+		}
+	};
 
 	library_els.view_options.sort.onchange = e => {
-		setLocalStorage({'lib_sorting': library_els.view_options.sort.value});
+		direction.value = defaultDirection();
+		setLocalStorage({lib_sorting: options.sort.value, lib_direction: direction.value});
+		fetchLibrary(api_key);
+	};
+	direction.onchange = () => {
+		setLocalStorage({lib_direction: direction.value});
 		fetchLibrary(api_key);
 	};
 	library_els.view_options.view.onchange =
 		e => setLocalStorage({'lib_view': library_els.view_options.view.value});
 	library_els.view_options.filter.onchange = e => {
+		savedMenu.value = '';
+		removeFilter.disabled = true;
 		setLocalStorage({'lib_filter': library_els.view_options.filter.value});
 		fetchLibrary(api_key);
 	};
+	const fields = filterForm.elements;
+	const massRoot = document.querySelector('select[name="root_folder_id"]');
+	fetchAPI('/rootfolder', api_key).then(json => {
+		if (!json) return;
+		json.result.forEach(({id, folder}) => {
+			fields.root.add(new Option(folder, id));
+			massRoot.add(new Option(folder, id));
+		});
+		fields.root.value = customFilter.root || '';
+	}).catch(() => report('Could not load root folders.'));
+	savedMenu.onchange = () => {
+		const saved = savedFilters[savedMenu.value];
+		customFilter = saved?.criteria || {};
+		options.filter.value = saved?.builtin || '';
+		fields.publisher.value = customFilter.publisher || '';
+		fields.year.value = customFilter.year || '';
+		fields.root.value = customFilter.root || '';
+		fields.missing.checked = Boolean(customFilter.missing);
+		fields.name.value = saved?.name || '';
+		removeFilter.disabled = !saved;
+		fetchLibrary(api_key);
+	};
+	removeFilter.onclick = () => {
+		savedFilters.splice(Number(savedMenu.value), 1);
+		setLocalStorage({lib_saved_filters: savedFilters});
+		showSavedFilters();
+		savedMenu.onchange();
+	};
+	filterForm.onsubmit = event => {
+		event.preventDefault();
+		const criteria = {
+			publisher: fields.publisher.value.trim(), year: fields.year.value,
+			root: fields.root.value, missing: fields.missing.checked
+		};
+		if (event.submitter?.value === 'save') {
+			const name = fields.name.value.trim();
+			if (!name) {
+				report('Enter a name to save the filter.');
+				fields.name.focus();
+				return;
+			}
+			const oldIndex = savedFilters.findIndex(filter => filter.name.toLowerCase() === name.toLowerCase());
+			const index = oldIndex < 0 ? savedFilters.length : oldIndex;
+			savedFilters[index] = {name, criteria, builtin: options.filter.value};
+			setLocalStorage({lib_saved_filters: savedFilters});
+			showSavedFilters(String(index));
+		} else {
+			showSavedFilters();
+		}
+		customFilter = criteria;
+		report('');
+		fetchLibrary(api_key);
+	};
 
-    library_els.mass_edit.button.onclick =
-    library_els.mass_edit.cancel.onclick =
-        e => {
-            const toggle = library_els.mass_edit.toggle;
-            if (toggle.hasAttribute('checked'))
-                toggle.removeAttribute('checked');
-            else {
-                const select = document.querySelector('select[name="root_folder_id"]');
-                if (select.querySelector('option') === null) {
-                    fetchAPI('/rootfolder', api_key)
-                    .then(json => {
-                        json.result.forEach(rf => {
-                            const entry = document.createElement('option');
-                            entry.value = rf.id;
-                            entry.innerText = rf.folder;
-                            select.appendChild(entry);
-                        });
-                        toggle.setAttribute('checked', '');
-                    });
-                } else
-                    toggle.setAttribute('checked', '');
-            }
-        };
+	selection.button.onclick = selection.cancel.onclick = () => {
+		selection.toggle.checked = !selection.toggle.checked;
+		if (!selection.toggle.checked) checkboxes().forEach(input => input.checked = false);
+		syncToolbar();
+	};
 	library_els.mass_edit.bar.querySelectorAll('.action-divider > button[data-action]').forEach(
 		b => b.onclick = e => runAction(api_key, e.target.dataset.action)
 	);
@@ -356,7 +502,7 @@ usingApiKey()
 			}
 		);
 
-	socket.on(
+	socket?.on(
 		'downloaded_status',
 		data => {
 			const inst = new LibraryEntry(data.volume_id, api_key);
@@ -368,13 +514,18 @@ usingApiKey()
 			inst.setProgressBar(new_progress[0], new_progress[1])
 		}
 	);
-	// Socket is init after API key so wait for that like this
-	socket.on(
+	socket?.on(
 		'mass_editor_status',
 		data => library_els.mass_edit.progress.innerText = `${data.current_item}/${data.total_items}`
 	);
 });
-library_els.search.container.action = 'javascript:searchLibrary();';
-library_els.mass_edit.select_all.onchange =
-	e => library_els.views.table.querySelectorAll('input[type="checkbox"]')
-			.forEach(c => c.checked = library_els.mass_edit.select_all.checked);
+library_els.search.container.onsubmit = event => {
+	event.preventDefault();
+	searchLibrary();
+};
+library_els.search.input.oninput = syncToolbar;
+library_els.views.table.addEventListener('change', syncToolbar);
+selection.select_all.onchange = () => {
+	checkboxes().forEach(input => input.checked = selection.select_all.checked);
+	syncToolbar();
+};

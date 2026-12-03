@@ -396,16 +396,18 @@ const url_base = document.querySelector('#url_base').dataset.value;
 const volume_id = parseInt(window.location.pathname.split('/').at(-1)) || null;
 mapButtons(volume_id);
 
-let socket;
-usingApiKey()
-.then(api_key => {
-	setTimeout(() => fillTaskQueue(api_key), 200);
-	socket = connectToWebSocket(api_key);
-	initStatusBadge(api_key);
-});
-
 setupLocalStorage();
 setupTheme();
+
+let socket;
+const pageApiKey = usingApiKey()
+.then(api_key => {
+	if (!api_key) return api_key;
+	setTimeout(() => fillTaskQueue(api_key), 200);
+	if (typeof io === 'function') socket = connectToWebSocket(api_key);
+	initStatusBadge(api_key);
+	return api_key;
+});
 
 document.querySelector('#toggle-nav').onclick = e =>
 	document.querySelector('#nav-bar').classList.toggle('show-nav');

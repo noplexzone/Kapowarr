@@ -70,9 +70,9 @@
 			) }}
 			{{ icon_button(
 				"massedit-button",
-				"Start mass-editing the volumes",
+				"Select series for bulk actions",
 				"edit.svg",
-				"Mass Edit"
+				"Select Series"
 			) }}
 		</div>
 		<div class="tool-bar">
@@ -80,6 +80,7 @@
 				<option value="">No Filter</option>
 				<option value="wanted">Wanted</option>
 				<option value="monitored">Monitored</option>
+				<option value="unmonitored">Unmonitored</option>
 			</select>
 			<select id="view-button" aria-label="Change the view">
 				<option value="posters">Posters</option>
@@ -93,9 +94,32 @@
 				<option value="recently_released">Recently Released</option>
 				<option value="publisher">Publisher</option>
                 <option value="wanted">Wanted</option>
+				<option value="completion">Completion</option>
+				<option value="missing">Missing Issues</option>
+			</select>
+			<select id="sort-direction" aria-label="Sort direction">
+				<option value="asc">Ascending</option>
+				<option value="desc">Descending</option>
+			</select>
+			<select id="saved-filter" aria-label="Saved filter">
+				<option value="">No saved filter</option>
 			</select>
 		</div>
 	</section>
+	<details id="library-filter-options">
+		<summary>Custom filters</summary>
+		<form id="library-filter-form">
+			<label>Publisher <input name="publisher" type="text"></label>
+			<label>Year <input name="year" type="number" min="1" max="9999"></label>
+			<label>Root folder <select name="root"><option value="">Any</option></select></label>
+			<label><input name="missing" type="checkbox"> Missing issues</label>
+			<button type="submit">Apply</button>
+			<label>Filter name <input name="name" type="text" maxlength="60"></label>
+			<button type="submit" value="save">Save filter</button>
+			<button id="delete-saved-filter" type="button" disabled>Delete saved filter</button>
+		</form>
+	</details>
+	<p id="library-action-status" role="status" class="hidden"></p>
 	<div id="loading-library" class="loading-screen">
 		<h2>Loading...</h2>
 		<p id="massedit-progress"></p>
@@ -104,7 +128,7 @@
 		</noscript>
 	</div>
 	<div id="empty-library" class="loading-screen hidden">
-		<h2>Library is empty</h2>
+		<h2 id="library-empty-message">Library is empty</h2>
 	</div>
 	<div id="library-container" class="hidden">
 		<div id="list-library">
@@ -113,7 +137,8 @@
 		<div id="table-container">
 			<section class="action-bar" aria-label="Action Bar">
                 <div class="action-divider">
-                    <button id="cancel-massedit">Quit</button>
+                    <button id="cancel-massedit">Done</button>
+					<span id="selection-count" aria-live="polite">0 selected</span>
                 </div>
 				<div class="action-divider">
 					<div class="option-container">
@@ -146,7 +171,6 @@
 					</div>
 				</div>
 				<div class="action-divider">
-                    <button data-action="update">Refresh & Scan</button>
                     <button data-action="search">Auto Search</button>
 				</div>
 			</section>
@@ -155,7 +179,7 @@
 				<thead>
 					<tr>
 						<th>
-							<input type="checkbox" id="selectall-input" aria-label="Select all volumes for mass edit">
+							<input type="checkbox" id="selectall-input" aria-label="Select all matching series" title="Select all matching series">
 						</th>
 						<th>Volume Title</th>
 						<th>Year</th>

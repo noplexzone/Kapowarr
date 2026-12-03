@@ -1,6 +1,28 @@
 /*  */
 /* Search bar */
 /*  */
+main > :is(#library-filter-options, #library-action-status) {
+	flex: 0 0 auto;
+	margin: .5rem 1rem;
+}
+
+#library-filter-form {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: .5rem;
+	padding: .5rem 0;
+}
+
+#library-filter-form label {
+	min-width: 0;
+	max-width: 100%;
+}
+
+#library-filter-form :is(input, select) {
+	max-width: 100%;
+}
+
 #search-container {
 	margin: .5rem;
 	display: flex;

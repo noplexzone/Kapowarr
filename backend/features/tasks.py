@@ -833,6 +833,27 @@ class UpdateAll(LibraryTask):
         return
 
 
+@TaskHandler.register_task('update_volumes')
+class UpdateVolumes(LibraryTask):
+    """Refresh and scan only the volumes captured when the task was queued."""
+
+    stop = False
+    message = ''
+    display_title = 'Update Volumes'
+    volume_id = None
+    issue_id = None
+
+    def __init__(self, volume_ids: List[int]) -> None:
+        self.volume_ids = tuple(dict.fromkeys(volume_ids))
+
+    def run(self) -> None:
+        self.message = f'Refreshing {len(self.volume_ids)} series'
+        WebSocket().emit(TaskStatusEvent(self.message))
+        refresh_and_scan(
+            update_websocket=True, allow_skipping=False, volume_ids=self.volume_ids
+        )
+
+
 # region System tasks
 @TaskHandler.register_task("backup_db")
 class BackupDatabase(Task):

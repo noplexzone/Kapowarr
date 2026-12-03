@@ -431,6 +431,9 @@ class LibrarySorting(BaseEnum):
               "title, year, volume_number")
     RECENTLY_RELEASED = ("(SELECT MAX(date) FROM vol_issues) DESC, "
                          "title, year, volume_number")
+    COMPLETION = ("CASE WHEN issue_count_monitored > 0 THEN "
+                  "1.0 * issues_downloaded_monitored / issue_count_monitored END, title")
+    MISSING = "issue_count_monitored - issues_downloaded_monitored, title"
 
 
 class LibraryFilter(BaseEnum):
@@ -441,6 +444,7 @@ class LibraryFilter(BaseEnum):
 
     WANTED = "WHERE issues_downloaded_monitored < issue_count_monitored"
     MONITORED = "WHERE monitored = 1"
+    UNMONITORED = "WHERE monitored = 0"
 
 
 class MonitorScheme(BaseEnum):

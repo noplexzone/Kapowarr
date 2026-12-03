@@ -33,6 +33,8 @@ If Kapowarr stops after placing the archive in the library but before recording 
 
 If SABnzbd reports a terminal failure, the job stays in Activity Queue as **Failed**, and Kapowarr records the failure once in Activity History. Check SABnzbd History for full details. A temporary client outage does not count as a failed download. Stopping tracking does not remove the SABnzbd job or its files, and Kapowarr does not grab a replacement automatically.
 
+For a **Failed** entry, **Remove & Block Release** stops tracking and blocks that exact release from that indexer. Other releases for the issue remain eligible. Remove the entry in **Activity → Blocklist** to allow another manual grab. The block uses the indexer's release identity, not the NZB URL; if an indexer supplies no stable GUID and changes the fallback identity, it can appear as a different release. Nothing is deleted from SABnzbd, and warnings or import problems do not create blocks.
+
 The SABnzbd message “Unpacking failed, write error or disk is full?” appears as a **Warning**, not a terminal failure. Check free space and write permissions in SABnzbd. Kapowarr keeps tracking the same job and can import it if SABnzbd later reports that job completed. It does not retry the job itself.
 
 **Not Found in SABnzbd** means Kapowarr checked both the queue and history but found no live entry for the tracked job. **Status unavailable** means the check itself did not succeed. Neither state records a failure or triggers a replacement. Kapowarr keeps checking the same job until it reappears or you stop tracking it.

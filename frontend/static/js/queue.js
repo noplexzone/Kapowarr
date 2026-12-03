@@ -42,11 +42,25 @@ function addQueueEntry(api_key, obj) {
 	entry.querySelector('.blocklist-dl').onclick = e => deleteEntry(
         obj.id,
         api_key,
-        blocklist=true
+        true
     );
 
 	if (obj.type === 'sabnzbd') {
-		entry.querySelectorAll('.move-up-dl, .move-down-dl, .blocklist-dl').forEach(button => button.remove());
+		entry.querySelectorAll('.move-up-dl, .move-down-dl').forEach(button => button.remove());
+		const block = entry.querySelector('.blocklist-dl');
+		block.title = 'Remove & Block Release (keeps the SABnzbd job and files)';
+		block.setAttribute('aria-label', block.title);
+		block.onclick = async () => {
+			block.disabled = true;
+			try {
+				const response = await deleteEntry(obj.id, api_key, true);
+				if (response?.ok) removeQueueEntry(obj.id);
+			} catch {
+				entry.querySelector('.import-message').textContent = 'Release block not confirmed. Refresh Activity before retrying.';
+			} finally {
+				block.disabled = false;
+			}
+		};
 		const remove = entry.querySelector('.remove-dl');
 		remove.title = 'Stop tracking (keeps the SABnzbd job and files)';
 		remove.setAttribute('aria-label', remove.title);
@@ -64,6 +78,9 @@ function updateQueueEntry(obj) {
 	tr.querySelector('.queue-status').innerText = missing ? 'Not Found in SABnzbd'
 		: obj.status === 'needs import' ? 'Needs Import' : obj.status.charAt(0).toUpperCase() + obj.status.slice(1);
 	tr.querySelector('.import-dl').hidden = tr.dataset.type !== 'sabnzbd' || obj.status !== 'needs import';
+	if (tr.dataset.type === 'sabnzbd') {
+		tr.querySelector('.blocklist-dl').hidden = obj.status !== 'failed' || !obj.failure_message;
+	}
 	if (!tr.querySelector('.import-dl').disabled) {
 		let message = obj.warning_message || obj.failure_message || '';
 		if (obj.status === 'needs import') {
@@ -133,7 +150,7 @@ function moveEntry(id, index, api_key) {
 }
 
 function deleteEntry(id, api_key, blocklist=false) {
-	sendAPI('DELETE', `/activity/queue/${id}`, api_key, {}, {
+	return sendAPI('DELETE', `/activity/queue/${id}`, api_key, {}, {
         blocklist: blocklist
     });
 };

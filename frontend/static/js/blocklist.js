@@ -29,7 +29,10 @@ function fillList(api_key) {
 			const entry = BlockEls.entry.cloneNode(true);
 
 			const link = entry.querySelector('a');
-            if (obj.download_link === null) {
+            if (obj.download_service === 'Usenet' && obj.download_link?.startsWith('newznab:')) {
+                link.innerText = `${obj.web_title || 'Usenet release'} — Usenet`;
+                link.removeAttribute('href');
+            } else if (obj.download_link === null) {
                 // GC page blocked
                 link.innerText = obj.web_title || obj.web_link;
                 link.href = obj.web_link;

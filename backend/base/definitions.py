@@ -504,6 +504,7 @@ class EnqueuingDownloadFailureReason(BaseEnum):
     # Any download link, whether webpage or direct link.
     LINK_BROKEN = "link_broken"
     LINK_RATE_LIMITED = "link_rate_limited"
+    RELEASE_BLOCKLISTED = "release_blocklisted"
 
 
 class DownloadType(BaseEnum):

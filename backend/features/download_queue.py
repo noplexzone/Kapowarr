@@ -29,7 +29,7 @@ from backend.features.completed_usenet import CompletedImportBlocked, import_com
 from backend.features.post_processing import (PostProcessingContext, PostProcessor,
                                               PostProcessorTorrentsComplete,
                                               PostProcessorTorrentsCopy)
-from backend.implementations.blocklist import add_to_blocklist
+from backend.implementations.blocklist import add_to_blocklist, blocklist_contains
 from backend.implementations.download_client_manager import DownloadClients
 from backend.implementations.download_clients.SABnzbd import SABnzbdDownload
 from backend.implementations.download_prepper_manager import DownloadPreppers
@@ -205,12 +205,14 @@ class DownloadHandler(metaclass=Singleton):
 
     def __grab_usenet(self, indexer: NewznabIndexer, link: str, volume_id: int,
                      issue_id: Union[int, None]) -> List[Dict[str, Any]]:
-        release = find_release(volume_id, issue_id, indexer.id, link)
-        if not release or not indexer.get_indexer_data()['enabled']:
-            raise EnqueuingDownloadFailure(EnqueuingDownloadFailureReason.LINK_BROKEN)
-        title, url = release
-        covered = Issue(issue_id).get_data().calculated_issue_number if issue_id is not None else None
         with self._usenet_grab_lock:
+            if blocklist_contains(link):
+                raise EnqueuingDownloadFailure(EnqueuingDownloadFailureReason.RELEASE_BLOCKLISTED)
+            release = find_release(volume_id, issue_id, indexer.id, link)
+            if not release or not indexer.get_indexer_data()['enabled']:
+                raise EnqueuingDownloadFailure(EnqueuingDownloadFailureReason.LINK_BROKEN)
+            title, url = release
+            covered = Issue(issue_id).get_data().calculated_issue_number if issue_id is not None else None
             existing = get_db().execute('SELECT id FROM download_queue WHERE client_type=? AND download_link=?;',
                                         (DownloadClientIdentifier.SABNZBD.value, link)).fetchone()
             if existing:
@@ -748,14 +750,25 @@ class DownloadHandler(metaclass=Singleton):
 
         download = self.get_one(download_id)
         if isinstance(download, SABnzbdDownload):
-            if blocklist:
-                raise InvalidKeyValue('blocklist', blocklist)
-            with self._usenet_import_lock:
+            # Serialize with grab so an open search result cannot slip past
+            # the block while this queue entry is being removed.
+            with self._usenet_grab_lock, self._usenet_import_lock:
                 if download not in self.queue:
                     return
+                with get_db() as cursor:
+                    if blocklist:
+                        if download.state != DownloadState.FAILED_STATE or not cursor.execute(
+                            'SELECT failure_message FROM download_queue WHERE id=?;', (download_id,)
+                        ).exists():
+                            raise InvalidKeyValue('blocklist', blocklist)
+                        add_to_blocklist(
+                            web_link=None, web_title=download.title, web_sub_title=None,
+                            download_link=download.download_link, download_service=DownloadService.USENET,
+                            volume_id=download.volume_id, issue_id=download.issue_id,
+                            reason=BlocklistReason.ADDED_BY_USER
+                        )
+                    cursor.execute('DELETE FROM download_queue WHERE id=?;', (download_id,))
                 download.stop()
-                get_db().execute('DELETE FROM download_queue WHERE id=?;', (download_id,))
-                commit()
                 self.queue.remove(download)
             # The poller may be waiting for the same lock to handle completion.
             if download.download_thread is not None:

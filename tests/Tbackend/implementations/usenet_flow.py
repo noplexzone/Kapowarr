@@ -25,6 +25,8 @@ from tests.Tbackend.implementations.sabnzbd import UUID_JOB, sab_fixture
 
 INTERRUPTED_IMPORT = 73
 UNPACK_FAILURE = 'SABnzbd could not unpack the download. Check SABnzbd History for details.'
+ALTERNATE_RELEASE = b'''<item><title>Alpha #1 (2020) (Alternate).cbz</title>
+<guid>alternate-release</guid><enclosure url="/download?apikey=fixture-key" /></item>'''
 
 
 def wait_for(predicate, timeout: float = 5) -> None:
@@ -38,6 +40,39 @@ def wait_for(predicate, timeout: float = 5) -> None:
 def publish_then_exit(staged: Path, destination: Path) -> None:
     link(staged, destination)
     _exit(INTERRUPTED_IMPORT)
+
+
+def check_block_after_restart(db_file: str, blocked_link: str) -> None:
+    DBConnection.default_file = db_file
+    app = Server().app
+    with app.app_context():
+        setup_db()
+        IndexerClients.trigger_client_registration()
+        QueryBuilders.trigger_builder_registration()
+        auth = {'api_key': Settings().sv.api_key}
+    with app.test_client() as api:
+        assert api.get('/api/activity/queue', query_string=auth).json['result'] == []
+        blocked, = api.get('/api/blocklist', query_string=auth).json['result']
+        assert (blocked['download_link'], blocked['issue_id'], blocked['download_service']) == (blocked_link, 1, 'Usenet')
+        assert blocked['web_link'] is None and 'fixture-key' not in str(blocked)
+
+        selection = {'indexer_id': 4, 'link': blocked_link, 'force_match': False}
+        rejected = api.post('/api/issues/1/download', query_string=auth, json=selection)
+        assert rejected.status_code == 400 and rejected.json['result']['reason'] == 'release_blocklisted'
+
+        def search():
+            response = api.get('/api/issues/1/manualsearch', query_string=auth)
+            assert response.status_code == 200, response.json
+            return {release['link']: release for release in response.json['result']}
+
+        releases = search()
+        assert releases[blocked_link]['search_only'] and releases[blocked_link]['match_issue'] == 'Link is blocklisted'
+        alternate, = [release for identity, release in releases.items() if identity != blocked_link]
+        assert alternate['match'] and not alternate['search_only']
+        assert api.delete(f"/api/blocklist/{blocked['id']}", query_string=auth).status_code == 200
+        assert api.get('/api/blocklist', query_string=auth).json['result'] == []
+        restored = search()[blocked_link]
+        assert restored['match'] and not restored['search_only']
 
 
 def import_after_restart(db_file: str, queue_id: str, job_id: str, mode: str) -> None:
@@ -122,6 +157,9 @@ class UsenetFlowTest(TestCase):
     def test_sab_outage_and_missing_job_are_distinct_from_terminal_failure(self):
         self._check_grab_and_import(restart=True, failure=True)
 
+    def test_failed_release_block_survives_restart_and_is_reversible(self):
+        self._check_grab_and_import(restart=True, failure=True, block_release=True)
+
     def test_sab_unpack_write_warning_stays_pollable_and_can_complete(self):
         self._check_grab_and_import(restart=False, automatic=True, warning=True)
 
@@ -129,13 +167,16 @@ class UsenetFlowTest(TestCase):
         self._check_grab_and_import(restart=False, automatic=True, recheck_outage=True)
 
     def _check_grab_and_import(self, *, restart: bool, automatic: bool = False, interrupt: str = '',
-                               failure: bool = False, warning: bool = False, recheck_outage: bool = False):
+                               failure: bool = False, warning: bool = False, recheck_outage: bool = False,
+                               block_release: bool = False):
         restart_while_active = restart and automatic
         published = interrupt == 'after-publish'
         published_snapshot = None
         filename = 'Alpha #1 (2020).cbz'
         feed_body = FEED.replace(b'https://indexer.invalid/?apikey=fixture-key',
                                  b'/download?apikey=fixture-key')
+        if block_release:
+            feed_body = feed_body.replace(b'</channel>', ALTERNATE_RELEASE + b'</channel>')
         queue = (200, {'queue': {'slots': []}})
         history = (200, {'history': {'slots': [{
             'nzo_id': UUID_JOB, 'status': 'Completed', 'category': 'comics',
@@ -244,7 +285,7 @@ class UsenetFlowTest(TestCase):
                         self.assertLess(mapping.status_code, 300, mapping.json)
                     search = api.get('/api/issues/1/manualsearch', query_string=auth)
                     self.assertEqual(search.status_code, 200)
-                    release, = search.json['result']
+                    release, = [row for row in search.json['result'] if row['display_title'] == filename]
                     self.assertTrue(release['match'])
                     self.assertFalse(release['search_only'])
                     self.assertNotIn('fixture-key', str(release))
@@ -254,6 +295,7 @@ class UsenetFlowTest(TestCase):
                     self.assertEqual(grab.status_code, 201, grab.json)
                     download, = handler.queue
                     assert isinstance(download, SABnzbdDownload)
+                    remove_route = f'/api/activity/queue/{download.id}'
                     self.assertEqual(download.external_id, UUID_JOB)
                     worker = download.download_thread
                     assert worker is not None
@@ -274,6 +316,8 @@ class UsenetFlowTest(TestCase):
                         self.assertEqual(missing['id'], download.id)
                         self.assertIsNone(missing['failure_message'])
                         self.assertEqual(api.get('/api/activity/history', query_string=auth).json['result'], [])
+                        self.assertEqual(api.delete(remove_route, query_string=auth,
+                                                    json={'blocklist': True}).status_code, 400)
                         may_recover.set()
                     if warning:
                         wait_for(lambda: download.state.value == 'warning')
@@ -283,6 +327,8 @@ class UsenetFlowTest(TestCase):
                         self.assertEqual(api.get('/api/activity/history', query_string=auth).json['result'], [])
                         self.assertEqual(api.post(f'/api/activity/queue/{download.id}/import',
                                                   query_string=auth).status_code, 409)
+                        self.assertEqual(api.delete(remove_route, query_string=auth,
+                                                    json={'blocklist': True}).status_code, 400)
                         may_recover.set()
                     may_complete.set()
                     if recheck_outage:
@@ -308,6 +354,13 @@ class UsenetFlowTest(TestCase):
                         failed, = api.get('/api/activity/queue', query_string=auth).json['result']
                         self.assertEqual((failed['id'], failed['status'], failed['failure_message']),
                                          (download.id, 'failed', UNPACK_FAILURE))
+                        self.assertEqual(api.get('/api/blocklist', query_string=auth).json['result'], [])
+                        if block_release:
+                            counts = len(indexer_calls), len(sab_calls)
+                            removed = api.delete(remove_route, query_string=auth, json={'blocklist': True})
+                            self.assertEqual(removed.status_code, 200, removed.json)
+                            self.assertEqual(api.get('/api/activity/queue', query_string=auth).json['result'], [])
+                            self.assertEqual((len(indexer_calls), len(sab_calls)), counts)
                     elif automatic:
                         if not restart_while_active:
                             self.assertEqual(api.get('/api/activity/queue', query_string=auth).json['result'], [])
@@ -319,6 +372,8 @@ class UsenetFlowTest(TestCase):
                             self.assertIn('Remote Path Mapping', row['import_message'])
                         self.assertEqual([item['status'] for item in pending], ['needs import'])
                         self.assertIn('Remote Path Mapping', pending[0]['import_message'])
+                        self.assertEqual(api.delete(remove_route, query_string=auth,
+                                                    json={'blocklist': True}).status_code, 400)
                         duplicate = api.post('/api/issues/1/download', query_string=auth, json=selection)
                         self.assertEqual(duplicate.json['result'], [])
                         route = f'/api/activity/queue/{download.id}/import'
@@ -332,7 +387,15 @@ class UsenetFlowTest(TestCase):
                         imported = api.post(f'/api/activity/queue/{download.id}/import', query_string=auth)
                         self.assertEqual(imported.status_code, 200, imported.json)
                         self.assertEqual(api.get('/api/activity/queue', query_string=auth).json['result'], [])
-                if restart:
+                if block_release:
+                    restored = run([
+                        executable, '-c',
+                        'from tests.Tbackend.implementations.usenet_flow import check_block_after_restart; '
+                        'import sys; check_block_after_restart(*sys.argv[1:])',
+                        DBConnection.default_file, release['link'],
+                    ], capture_output=True, text=True, timeout=15)
+                    self.assertEqual(restored.returncode, 0, restored.stderr)
+                elif restart:
                     handler.stop_handle()
                     child = [
                         executable, '-c',
@@ -372,6 +435,7 @@ class UsenetFlowTest(TestCase):
                 self.assertTrue(all(params['nzo_ids'] == [UUID_JOB] for method, _, params in sab_calls if method == 'GET'))
                 with app.app_context():
                     db = get_db()
+                    self.assertIsNone(db.execute('SELECT 1 FROM blocklist').fetchone())
                     if failure:
                         row, = db.execute('SELECT issue_id, success, failure_message FROM download_history').fetchall()
                         self.assertEqual(tuple(row), (1, False, UNPACK_FAILURE))

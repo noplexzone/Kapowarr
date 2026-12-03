@@ -382,7 +382,8 @@ function showManualSearch(api_key, issue_id=null) {
 				return;
 			}
 			if (result.search_only) {
-				entry.querySelector('.search-action-column').textContent = 'Search only';
+				entry.querySelector('.search-action-column').textContent =
+					result.usenet && result.match_issue === 'Link is blocklisted' ? 'Blocklisted' : 'Search only';
 				return;
 			}
 
@@ -430,6 +431,8 @@ async function grabUsenet(result, button, status, apiKey, issueId) {
 		const json = await error.json?.().catch(() => null);
 		if (json?.error === 'ExternalClientNotFound')
 			status.textContent = 'Enable a SABnzbd client in Settings first.';
+		else if (json?.result?.reason === 'release_blocklisted')
+			status.textContent = 'Release is blocked. Unblock it in Activity → Blocklist.';
 		else if (json?.error === 'EnqueuingDownloadFailure')
 			status.textContent = 'Release unavailable. Run Manual Search again.';
 		else

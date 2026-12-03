@@ -649,6 +649,7 @@ class SABImportPathBlocker(BaseEnum):
 
     MISSING_MAPPING = 'Add a Remote Path Mapping for this SABnzbd completed folder.'
     UNREADABLE_OUTPUT = 'The mapped SABnzbd output is missing or unreadable. Check the local path and permissions.'
+    DIRECT_UNREADABLE_OUTPUT = 'The SABnzbd output is missing or unreadable at the same path. Check the mount or add a Remote Path Mapping.'
 
     @classmethod
     def matches(cls, message: Union[str, None]) -> bool:

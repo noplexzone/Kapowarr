@@ -507,6 +507,7 @@ CREATE TABLE IF NOT EXISTS download_queue(
     client_type VARCHAR(255) NOT NULL,
     external_client_id INTEGER,
     external_job_id TEXT,
+    sab_target_issue_id INTEGER,
     needs_import BOOL NOT NULL DEFAULT 0,
     import_message TEXT,
     failure_message TEXT,

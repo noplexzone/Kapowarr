@@ -202,6 +202,8 @@ This setting dictates whether Kapowarr should automatically convert downloaded f
 
 If an archive file has (most often multiple) complete issues inside, then extract the files inside and convert those issue files following the format preference. With the setting disabled, Kapowarr will convert the file as normal. Even when no format preference is set (= don't convert), this setting can still be enabled to extract archive files (up to beta-3, this was called 'unzipping').
 
+This works for ZIP/CBZ and RAR/CBR bundles. A comic archive containing only pages is not an issue bundle, even if its filename lists a range. For a bundle already in the library, enable this setting and use the volume's conversion preview to select that bundle; changing the setting does not retroactively split files.
+
 _Note: if Kapowarr determines that a file in the archive file is not related to the volume, it will not be extracted and will be deleted when the archive file is finished being unpacked. If you find faulty deletions occurring, please make an issue on GitHub._
 
 ### Format Preference

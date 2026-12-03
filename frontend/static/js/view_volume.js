@@ -159,6 +159,8 @@ function fillTable(issues, api_key) {
 	};
 };
 
+let manualSearchIssues = [];
+
 function fillPage(data, api_key) {
 	if (data.special_version_locked)
 		ViewEls.vol_edit.special_version.value = data.special_version || '';
@@ -224,6 +226,7 @@ function fillPage(data, api_key) {
 	ViewEls.vol_data.mobile_description.innerHTML = data.description;
 
 	// fill issue lists
+	manualSearchIssues = data.issues;
 	fillTable(data.issues, api_key);
 	fillIssueMatchTable(data.issues);
 
@@ -371,20 +374,12 @@ function showManualSearch(api_key, issue_id=null) {
 			entry.querySelector('.source-column').innerText = result.indexer_title;
 			
 			entry.querySelector('.size-column').innerText = result.size < 0 ? '—' : convertSize(result.size, 1);
-			if (result.usenet && !result.search_only) {
-				const action = entry.querySelector('.search-action-column');
-				const button = document.createElement('button');
-				const status = document.createElement('span');
-				status.setAttribute('aria-live', 'polite');
-				button.type = 'button';
-				button.textContent = 'Grab';
-				button.onclick = () => grabUsenet(result, button, status, api_key, issue_id);
-				action.replaceChildren(button, status);
+			if (result.usenet) {
+				setUsenetActions(entry, result, match, api_key, issue_id);
 				return;
 			}
 			if (result.search_only) {
-				entry.querySelector('.search-action-column').textContent =
-					result.usenet && result.match_issue === 'Link is blocklisted' ? 'Blocklisted' : 'Search only';
+				entry.querySelector('.search-action-column').textContent = 'Search only';
 				return;
 			}
 
@@ -420,27 +415,103 @@ function showManualSearch(api_key, issue_id=null) {
 	});
 };
 
-async function grabUsenet(result, button, status, apiKey, issueId) {
-	button.disabled = true;
+function setUsenetActions(entry, result, match, apiKey, issueId) {
+	const actions = entry.querySelector('.search-action-column');
+	if (result.match_issue === 'Link is blocklisted') {
+		actions.textContent = 'Blocklisted';
+		return;
+	}
+	const [download, force, block] = actions.querySelectorAll('button');
+	const status = document.createElement('span');
+	status.setAttribute('role', 'status');
+	actions.append(status);
+	const sync = busy => {
+		download.disabled = busy || result.search_only;
+		force.disabled = busy || result.search_only || (!issueId && !manualSearchIssues.length);
+		block.disabled = busy;
+	};
+	sync(false);
+	if (result.search_only) status.textContent = 'Search only — no usable NZB link';
+	download.onclick = async () => {
+		if (!result.match && !window.confirm(`Download “${result.display_title}” anyway? ${result.match_issue}. Import will still require a matching archive.`)) return;
+		sync(true);
+		sync(await grabUsenet(result, status, apiKey, issueId, false));
+		block.disabled = false;
+	};
+	let picker;
+	force.onclick = async () => {
+		if (!issueId && !picker) {
+			picker = document.createElement('select');
+			picker.setAttribute('aria-label', 'Issue for Force Download');
+			picker.add(new Option('Select destination issue…', ''));
+			for (const issue of manualSearchIssues)
+				picker.add(new Option(`#${issue.issue_number} — ${issue.title}`, issue.id));
+			actions.insertBefore(picker, status);
+			status.textContent = 'Select the issue, then click Force Download again.';
+			picker.focus();
+			return;
+		}
+		const target = issueId ? null : Number(picker.value);
+		if (!issueId && !target) {
+			picker.focus();
+			return;
+		}
+		const destination = issueId
+			? `issue #${manualSearchIssues.find(issue => issue.id === issueId)?.issue_number ?? issueId}`
+			: picker.selectedOptions[0].text;
+		if (!window.confirm(`Force download “${result.display_title}” for ${destination}? A single valid comic archive will be imported to that issue even if its filename does not match.`)) return;
+		sync(true);
+		if (picker) picker.disabled = true;
+		const added = await grabUsenet(result, status, apiKey, issueId, true, target);
+		sync(added);
+		block.disabled = false;
+		if (picker) picker.disabled = added;
+	};
+	block.onclick = async () => {
+		const disabled = [download.disabled, force.disabled];
+		sync(true);
+		try {
+			await sendAPI('POST', '/blocklist', apiKey, {}, {
+				web_title: result.display_title,
+				download_link: result.link, download_service: 'Usenet',
+				volume_id, issue_id: issueId, reason_id: 4
+			});
+			setImage(match, images.cancel, 'Link is blocklisted');
+			actions.textContent = 'Blocklisted';
+		} catch {
+			[download.disabled, force.disabled] = disabled;
+			block.disabled = false;
+			status.textContent = 'Could not blocklist this release.';
+		}
+	};
+}
+
+async function grabUsenet(result, status, apiKey, issueId, forceMatch, targetIssueId = null) {
 	status.textContent = 'Sending to SABnzbd…';
 	const url = issueId ? `/issues/${issueId}/download` : `/volumes/${volume_id}/download`;
 	try {
-		const response = await sendAPI('POST', url, apiKey, {}, {
-			link: result.link, indexer_id: result.indexer_id, force_match: false
-		});
+		const selection = {link: result.link, indexer_id: result.indexer_id, force_match: forceMatch};
+		if (!forceMatch && !result.match) selection.allow_unmatched = true;
+		if (targetIssueId) selection.target_issue_id = targetIssueId;
+		const response = await sendAPI('POST', url, apiKey, {}, selection);
 		const json = await response.json();
 		status.textContent = json.result.length ? 'Added to Activity' : 'Already tracked';
+		return true;
 	} catch (error) {
 		const json = await error.json?.().catch(() => null);
 		if (json?.error === 'ExternalClientNotFound')
 			status.textContent = 'Enable a SABnzbd client in Settings first.';
 		else if (json?.result?.reason === 'release_blocklisted')
 			status.textContent = 'Release is blocked. Unblock it in Activity → Blocklist.';
+		else if (json?.result?.reason === 'no_matches')
+			status.textContent = 'Release does not match. Verify it before using Force Download.';
+		else if (json?.error === 'InvalidKeyValue' || json?.error === 'IssueNotFound')
+			status.textContent = 'The destination issue is invalid or no longer available.';
 		else if (json?.error === 'EnqueuingDownloadFailure')
 			status.textContent = 'Release unavailable. Run Manual Search again.';
 		else
 			status.textContent = 'Grab not confirmed. Check SABnzbd before retrying.';
-		button.disabled = false;
+		return false;
 	}
 }
 

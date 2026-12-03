@@ -359,14 +359,14 @@ def manual_search(
 
     coordinator = SearchCoordinator(volume_id, wanted_issues, include_usenet=True)
     results = run(coordinator.search())
-    # Never serialize or log signed URLs. Only matched results from this
-    # particular manual search can be selected for a grab.
+    # Never serialize or log signed URLs. Unmatched results require an
+    # explicit override from this particular manual search.
     from backend.implementations.indexer_clients.usenet.Newznab import remember_release
     for result in results:
         nzb = result.pop('_nzb_url', None)
-        if nzb and result['match']:
+        if nzb and result['match_issue'] != 'Link is blocklisted':
             remember_release(volume_id, issue_id, result['indexer_id'],
-                             result['link'], result['display_title'], nzb)
+                             result['link'], result['display_title'], nzb, result['match'])
             result['search_only'] = False
     LOGGER.debug('Manual search results: %s', results)
     return results

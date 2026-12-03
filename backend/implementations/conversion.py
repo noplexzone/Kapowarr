@@ -118,27 +118,31 @@ def mass_convert(
         List[str]: The new filenames, only of files that have been be converted.
     """
     planned_conversions: List[ProposedConversion] = []
-    for proposed_convertion in _get_convertable_files(
+    result: List[str] = []
+    for proposed_conversion in _get_convertable_files(
         volume_id, issue_id, filepath_filter
     ):
-        if proposed_convertion.target_format == 'folder':
-            resulting_files = proposed_convertion.perform_conversion()
-            FilesDB.delete_filepath(proposed_convertion.filepath)
+        if proposed_conversion.target_format == 'folder':
+            resulting_files = proposed_conversion.perform_conversion()
+            if resulting_files == [proposed_conversion.filepath]:
+                continue
+            FilesDB.delete_filepath(proposed_conversion.filepath)
             for filepath in resulting_files:
                 sub_conversion = ConvertersManager.select_converter(filepath)
                 if sub_conversion is not None:
                     planned_conversions.append(sub_conversion)
+                else:
+                    result.append(filepath)
 
         else:
-            planned_conversions.append(proposed_convertion)
+            planned_conversions.append(proposed_conversion)
 
     total_count = len(planned_conversions)
     if not total_count:
-        return []
+        return result
 
     # Commit changes because new connections are opened in the processes
     commit()
-    result = []
     with PortablePool(max_processes=total_count) as pool:
         if update_websocket_progress:
             ws = WebSocket()
@@ -161,7 +165,7 @@ def mass_convert(
             ))
 
     FilesDB.delete_filepaths((
-        f.filepath for f in planned_conversions
+        f.filepath for f in planned_conversions if f.filepath not in result
     ))
     scan_files(
         volume_id,

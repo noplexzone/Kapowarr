@@ -43,6 +43,8 @@ class CompletedUsenetTests(TestCase):
         self.db.execute("INSERT INTO download_queue (id, volume_id, client_type, external_client_id, external_job_id, needs_import, download_link, source_type, source_name) VALUES (1, 1, 'sabnzbd', 4, 'SABnzbd_nzo_test', 1, 'newznab:fixture', 'Usenet', 'Fixture')")
         self.db.connection.commit()
         self.client = Mock(id=4)
+        self.client.get_client_data.return_value = {'id': 4, 'base_url': 'http://fixture.invalid',
+                                                    'api_token': None, 'category': None}
         self.client.get_download.return_value = {'state': DownloadState.IMPORTING_STATE,
                                                  'completed_path': '/sab/complete/job'}
         self.download = SABnzbdDownload('newznab:fixture', 1, None, DownloadService.USENET,

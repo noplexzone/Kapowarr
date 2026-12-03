@@ -266,6 +266,14 @@ tbody .issue-title:hover {
 	padding: .40rem;
 }
 
+.search-action-column > select,
+.search-action-column > [role="status"] {
+	flex-basis: 100%;
+	min-width: 0;
+	max-width: 100%;
+	overflow-wrap: anywhere;
+}
+
 /*  */
 /* Rename and convert window */
 /*  */

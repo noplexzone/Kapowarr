@@ -98,13 +98,13 @@ class DownloadHandler(metaclass=Singleton):
                 download.id = cursor.execute(
                     """
                     INSERT INTO download_queue(
-                        volume_id, client_type, external_client_id, external_job_id,
+                        volume_id, client_type, external_client_id, external_job_id, sab_target_issue_id,
                         download_link, covered_issues, force_original_name,
                         source_type, source_name,
                         web_link, web_title, web_sub_title
                     )
                     VALUES (
-                        :volume_id, :client_type, :external_client_id, :external_job_id,
+                        :volume_id, :client_type, :external_client_id, :external_job_id, :sab_target_issue_id,
                         :download_link, :covered_issues, :force_original_name,
                         :source_type, :source_name,
                         :web_link, :web_title, :web_sub_title
@@ -115,6 +115,7 @@ class DownloadHandler(metaclass=Singleton):
                         'client_type': download.identifier.value,
                         'external_client_id': external_client_id,
                         'external_job_id': download.external_id if isinstance(download, SABnzbdDownload) else None,
+                        'sab_target_issue_id': download.target_issue_id if isinstance(download, SABnzbdDownload) else None,
                         'download_link': download.download_link,
                         'covered_issues': covered_issues,
                         'force_original_name': forced_match,
@@ -204,15 +205,31 @@ class DownloadHandler(metaclass=Singleton):
         WebSocket().emit(QueueStatusEvent(download, failure_message=message))
 
     def __grab_usenet(self, indexer: NewznabIndexer, link: str, volume_id: int,
-                     issue_id: Union[int, None]) -> List[Dict[str, Any]]:
+                     issue_id: Union[int, None], force_match: bool,
+                     target_issue_id: Union[int, None], allow_unmatched: bool) -> List[Dict[str, Any]]:
         with self._usenet_grab_lock:
             if blocklist_contains(link):
                 raise EnqueuingDownloadFailure(EnqueuingDownloadFailureReason.RELEASE_BLOCKLISTED)
             release = find_release(volume_id, issue_id, indexer.id, link)
             if not release or not indexer.get_indexer_data()['enabled']:
                 raise EnqueuingDownloadFailure(EnqueuingDownloadFailureReason.LINK_BROKEN)
-            title, url = release
-            covered = Issue(issue_id).get_data().calculated_issue_number if issue_id is not None else None
+            title, url, matched = release
+            if not matched and not (force_match or allow_unmatched):
+                raise EnqueuingDownloadFailure(EnqueuingDownloadFailureReason.NO_MATCHES)
+            target = issue_id if issue_id is not None else target_issue_id
+            if force_match and target is None:
+                raise InvalidKeyValue('target_issue_id', target)
+            covered = None
+            if target is not None:
+                issue = Issue(target, check_existence=True).get_data()
+                if issue.volume_id != volume_id:
+                    raise InvalidKeyValue('target_issue_id', target)
+                covered = issue.calculated_issue_number
+                if force_match:
+                    matches = [row[0] for row in get_db().execute(
+                        'SELECT id FROM issues WHERE volume_id=? AND calculated_issue_number=?', (volume_id, covered))]
+                    if matches != [target]:
+                        raise InvalidKeyValue('target_issue_id', target)
             existing = get_db().execute('SELECT id FROM download_queue WHERE client_type=? AND download_link=?;',
                                         (DownloadClientIdentifier.SABNZBD.value, link)).fetchone()
             if existing:
@@ -224,8 +241,9 @@ class DownloadHandler(metaclass=Singleton):
             job_id = client.add_nzb(nzb, title)
             download = SABnzbdDownload(link, volume_id, covered, DownloadService.USENET,
                                       indexer.title, None, title, None,
+                                      forced_match=force_match, target_issue_id=target,
                                       external_client=client, external_id=job_id)
-            self.__prepare_downloads_for_queue([download], forced_match=False)
+            self.__prepare_downloads_for_queue([download], forced_match=force_match)
             return [download.as_dict()]
 
     def add(
@@ -234,7 +252,8 @@ class DownloadHandler(metaclass=Singleton):
         indexer_id: int,
         volume_id: int,
         issue_id: Union[int, None] = None,
-        force_match: bool = False
+        force_match: bool = False,
+        *, target_issue_id: Union[int, None] = None, allow_unmatched: bool = False
     ) -> List[Dict[str, Any]]:
         """Add a download to the queue.
 
@@ -251,8 +270,14 @@ class DownloadHandler(metaclass=Singleton):
                 Defaults to None.
 
             force_match (bool, optional): On sources where downloads are
-                filtered, don't and instead download everything.
+                filtered, allow an operator to override matching.
                 Defaults to False.
+
+            target_issue_id (int, optional): Explicit destination for a forced
+                Usenet grab from a volume search.
+
+            allow_unmatched (bool, optional): Allow a manually confirmed grab
+                without overriding the importer's filename checks.
 
         Raises:
             EnqueuingDownloadFailure: Failed to add download to queue.
@@ -261,10 +286,13 @@ class DownloadHandler(metaclass=Singleton):
             List[Dict[str, Any]]: Queue entries that were added from the link.
         """
         indexer = IndexerClients.get_client(indexer_id)
+        if target_issue_id is not None and (not force_match or issue_id is not None
+                                            or indexer.download_type != DownloadType.USENET):
+            raise InvalidKeyValue('target_issue_id', target_issue_id)
         if indexer.download_type == DownloadType.USENET:
-            if force_match or not isinstance(indexer, NewznabIndexer):
+            if not isinstance(indexer, NewznabIndexer):
                 raise InvalidKeyValue('indexer_id', indexer_id)
-            return self.__grab_usenet(indexer, link, volume_id, issue_id)
+            return self.__grab_usenet(indexer, link, volume_id, issue_id, force_match, target_issue_id, allow_unmatched)
 
         LOGGER.info(
             'Adding download for ' +
@@ -346,7 +374,7 @@ class DownloadHandler(metaclass=Singleton):
         downloads = cursor.execute("""
             SELECT
                 id, volume_id, client_type, external_client_id, external_job_id, needs_import, import_message,
-                failure_message,
+                failure_message, sab_target_issue_id,
                 download_link, covered_issues,
                 force_original_name,
                 source_type, source_name,
@@ -379,6 +407,7 @@ class DownloadHandler(metaclass=Singleton):
                 kwargs = {
                     'external_client': ExternalClients.get_client(download['external_client_id']),
                     'external_id': download['external_job_id'],
+                    'target_issue_id': download['sab_target_issue_id'],
                     'needs_import': bool(download['needs_import']),
                     'import_message': download['import_message'],
                     'failure_message': download['failure_message']

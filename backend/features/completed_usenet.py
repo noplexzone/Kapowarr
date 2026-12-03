@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from zipfile import BadZipFile, ZipFile
 
 from backend.base.custom_exceptions import ClientNotWorking, CredentialInvalid
-from backend.base.definitions import (ApiResponse, DownloadState, FileConstants,
+from backend.base.definitions import (ApiResponse, DownloadState, ExternalDownloadClientData, FileConstants,
                                       KapowarrException, SABImportPathBlocker, SpecialVersion)
 from backend.base.file_extraction import extract_filename_data
 from backend.base.helpers import extract_year_from_date
@@ -17,7 +17,8 @@ from backend.features.post_processing import PostProcessingContext
 from backend.implementations.download_clients.SABnzbd import SABnzbdDownload
 from backend.implementations.external_client_manager import ExternalClients
 from backend.implementations.external_clients.usenet.SABnzbd import SABnzbd
-from backend.implementations.matching import match_title, match_year
+from backend.implementations.matching import match_release_title, match_year
+from backend.implementations.naming import generate_issue_name
 from backend.implementations.remote_mapping import RemoteMappings
 from backend.implementations.volumes import Volume
 from backend.internals.db import get_db
@@ -41,9 +42,7 @@ class CompletedImportBlocked(KapowarrException):
 
 
 def _resolve_mapped_output(client_id: int, storage: str, *, allow_root: bool = False) -> Optional[Path]:
-    remote = PurePosixPath(storage)
-    if not remote.is_absolute() or '..' in remote.parts or '\\' in storage:
-        raise CompletedImportBlocked('SABnzbd did not report a valid absolute completed path.')
+    remote = _absolute_output(storage)
     for entry in RemoteMappings.get_all():
         if entry['external_download_client_id'] != client_id:
             continue
@@ -52,7 +51,7 @@ def _resolve_mapped_output(client_id: int, storage: str, *, allow_root: bool = F
         except ValueError:
             continue
         if not relative.parts and not allow_root:
-            break  # Never scan the entire shared download directory.
+            raise CompletedImportBlocked('SABnzbd reported the completed folder instead of a job path.')
         root = Path(entry['local_path']).resolve(strict=True)
         local = root.joinpath(*relative.parts)
         if local.resolve(strict=True) != local:
@@ -61,13 +60,49 @@ def _resolve_mapped_output(client_id: int, storage: str, *, allow_root: bool = F
     return None
 
 
-def _mapped_output(client_id: int, storage: str) -> Path:
+def _absolute_output(storage: str) -> PurePosixPath:
+    path = PurePosixPath(storage)
+    if path.anchor != '/' or '..' in path.parts or any(c in storage for c in ('\\', '\x00', ':')):
+        raise CompletedImportBlocked('SABnzbd did not report a valid absolute completed path.')
+    return path
+
+
+def _completed_root(client: ExternalDownloadClientData) -> PurePosixPath:
+    return SABnzbd.completed_folder(client['base_url'], client['api_token'], client['category'])
+
+
+def _same_path_output(storage: str, root: PurePosixPath, *, allow_root: bool = False) -> Path:
+    remote = _absolute_output(storage)
+    if root.anchor != '/' or not root.name:
+        raise CompletedImportBlocked('SABnzbd must have a dedicated completed folder for same-path imports.')
+    if not remote.is_relative_to(root):
+        raise CompletedImportBlocked(SABImportPathBlocker.MISSING_MAPPING.value)
+    if remote == root and not allow_root:
+        raise CompletedImportBlocked('SABnzbd reported the completed folder instead of a job path.')
+    local = Path(remote)
     try:
-        local = _resolve_mapped_output(client_id, storage)
+        if local.resolve(strict=True) != local:
+            raise CompletedImportBlocked('The completed path must not traverse symlinks.')
+        if access(local, (R_OK | X_OK) if local.is_dir() else R_OK):
+            return local
+    except (OSError, RuntimeError):
+        pass
+    raise CompletedImportBlocked(SABImportPathBlocker.DIRECT_UNREADABLE_OUTPUT.value)
+
+
+def _completed_output(client: ExternalDownloadClientData, storage: str) -> Path:
+    try:
+        local = _resolve_mapped_output(client['id'], storage)
     except OSError:
         raise CompletedImportBlocked(SABImportPathBlocker.UNREADABLE_OUTPUT.value) from None
     if local is None:
-        raise CompletedImportBlocked(SABImportPathBlocker.MISSING_MAPPING.value)
+        try:
+            root = _completed_root(client)
+        except (ClientNotWorking, CredentialInvalid):
+            raise CompletedImportBlocked(
+                'Could not verify the configured SABnzbd completed folder. Check the client and retry.'
+            ) from None
+        return _same_path_output(storage, root)
     if not access(local, (R_OK | X_OK) if local.is_dir() else R_OK):
         raise CompletedImportBlocked(SABImportPathBlocker.UNREADABLE_OUTPUT.value)
     return local
@@ -80,7 +115,7 @@ def check_sab_import_paths() -> List[Dict[str, Any]]:
         if not client['enabled'] or client['client_type'] != 'SABnzbd':
             continue
         try:
-            remote = SABnzbd.completed_folder(client['base_url'], client['api_token'], client['category'])
+            remote = _completed_root(client)
         except (ClientNotWorking, CredentialInvalid):
             status = 'unverified'
         else:
@@ -88,8 +123,8 @@ def check_sab_import_paths() -> List[Dict[str, Any]]:
                 # Checking access to a mapped root is safe; scanning it to import is not.
                 local = _resolve_mapped_output(client['id'], str(remote), allow_root=True)
                 if local is None:
-                    status = 'mapping_missing'
-                elif not access(local, R_OK | X_OK):
+                    local = _same_path_output(str(remote), remote, allow_root=True)
+                if not access(local, R_OK | X_OK):
                     status = 'unreadable'
                 else:
                     with scandir(local):
@@ -162,29 +197,35 @@ def import_completed_sab(download: SABnzbdDownload, *, confirmed_status: Optiona
     except FileExistsError:
         raise CompletedImportBlocked('A destination file already exists. Nothing was overwritten.') from None
     except (OSError, ValueError, RuntimeError):
-        raise CompletedImportBlocked('Could not read or copy the comic. Check the mapped folder and library permissions.') from None
+        raise CompletedImportBlocked('Could not read or copy the comic. Check the completed folder and library permissions.') from None
 
 
 def _copy_into_library(download: SABnzbdDownload, storage: str) -> int:
-    source = _single_archive(_mapped_output(download.external_client.id, storage))
+    source = _single_archive(_completed_output(download.external_client.get_client_data(), storage))
     volume = Volume(download.volume_id)
     data = volume.get_data()
-    release = extract_filename_data(download.web_title or '', assume_volume_number=False, fix_year=True)
-    comic = extract_filename_data(source.name, assume_volume_number=False, fix_year=True)
-    number = comic['issue_number']
-    if (data.special_version != SpecialVersion.NORMAL or comic['special_version'] is not None
-            or not isinstance(number, (int, float))
-            or release['issue_number'] != number
-            or (download.covered_issues is not None and download.covered_issues != number)
-            or not any(match_title(title, comic['series']) for title in (data.title, data.alt_title) if title)
-            or (comic['volume_number'] is not None and comic['volume_number'] != data.volume_number)):
-        raise CompletedImportBlocked('The comic filename does not unambiguously match the grabbed issue.')
+    comic_year = None
+    if download.force_match:
+        number = download.covered_issues
+        if not isinstance(number, float) or download.target_issue_id is None:
+            raise CompletedImportBlocked('The issue selected for Force Download is no longer available.')
+    else:
+        release = extract_filename_data(download.web_title or '', assume_volume_number=False, fix_year=True)
+        comic = extract_filename_data(source.name, assume_volume_number=False, fix_year=True)
+        comic_year = comic['year']
+        number = comic['issue_number']
+        if (data.special_version != SpecialVersion.NORMAL or comic['special_version'] is not None
+                or not isinstance(number, (int, float))
+                or release['issue_number'] != number
+                or (download.covered_issues is not None and download.covered_issues != number)
+                or not match_release_title(data.title, data.alt_title, comic['series'], comic['annual'])
+                or (comic['volume_number'] is not None and comic['volume_number'] != data.volume_number)):
+            raise CompletedImportBlocked('The comic filename does not unambiguously match the grabbed issue.')
     issues = [i for i in volume.get_issues(_skip_files=True) if i.calculated_issue_number == number]
     if len(issues) != 1 or (download.issue_id is not None and issues[0].id != download.issue_id):
         raise CompletedImportBlocked('The library does not contain exactly one matching issue.')
     issue = issues[0]
-    issue_year = extract_year_from_date(issue.date)
-    if not match_year(data.year, comic['year'], issue_year):
+    if not download.force_match and not match_year(data.year, comic_year, extract_year_from_date(issue.date)):
         raise CompletedImportBlocked('The comic year does not match the grabbed issue.')
 
     cursor = get_db()
@@ -196,7 +237,10 @@ def _copy_into_library(download: SABnzbdDownload, storage: str) -> int:
         raise CompletedImportBlocked('The library folder must be inside its root and separate from SABnzbd.')
     _ensure_unoccupied(issue.id)
     folder.mkdir(parents=True, exist_ok=True)
-    destination = folder / (source.stem + '.cbz')
+    stem = generate_issue_name(data, number) if download.force_match else source.stem
+    if not stem or Path(stem).name != stem:
+        raise CompletedImportBlocked('The issue naming format did not produce a plain filename.')
+    destination = folder / (stem + '.cbz')
     staged: Optional[Path] = None
     try:
         original_stat = source.stat()
@@ -220,6 +264,10 @@ def _copy_into_library(download: SABnzbdDownload, storage: str) -> int:
         try:
             if volume.get_data().folder != data.folder or folder.resolve() != folder:
                 raise CompletedImportBlocked('The volume folder changed. Retry the import.')
+            if download.force_match and [row[0] for row in cursor.execute(
+                    'SELECT id FROM issues WHERE volume_id=? AND calculated_issue_number=?',
+                    (volume.id, number))] != [issue.id]:
+                raise CompletedImportBlocked('The issue selected for Force Download changed during import.')
             _ensure_unoccupied(issue.id)
             if cursor.execute('SELECT id FROM files WHERE filepath=?', (str(destination),)).fetchone():
                 raise FileExistsError(destination)

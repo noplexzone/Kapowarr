@@ -24,7 +24,7 @@ UUID_JOB = '12345678-abcd-4123-8123-123456789abc'
 
 
 @contextmanager
-def sab_fixture(responses):
+def sab_fixture(responses, *, completed_folder=None):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -40,7 +40,11 @@ def sab_fixture(responses):
                     assert isinstance(name, str)
                     params[name] = [part.get_content()]
             calls.append((self.command, url.path, params))
-            status, data = next(responses, (500, {}))
+            if (completed_folder is not None and self.command == 'GET'
+                    and params.get('mode') == ['get_config'] and params.get('section') == ['categories']):
+                status, data = 200, {'config': {'categories': [{'name': 'comics', 'dir': completed_folder()}]}}
+            else:
+                status, data = next(responses, (500, {}))
             self.send_response(status)
             self.send_header('Content-Type', 'application/json')
             if status == 302:

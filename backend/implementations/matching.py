@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from itertools import chain
 from math import floor
-from re import compile
+from re import IGNORECASE, compile
 from typing import TYPE_CHECKING, Dict, List, Mapping, Tuple, Union
 
 from backend.base.definitions import IssueData, SpecialVersion, VolumeMetadata
@@ -57,6 +57,20 @@ def match_title(
         return clean_title in clean_reference_title
     else:
         return clean_reference_title == clean_title
+
+
+annual_suffix = compile(r'\s+annuals?\s*$', IGNORECASE)
+
+
+def match_release_title(title: str, alt_title: Union[str, None], series: str, annual: bool) -> bool:
+    """The filename parser may split the annual suffix off the series title."""
+    if annual != ('annual' in title.lower()):
+        return False
+    return any(
+        match_title(reference, series) or (annual and match_title(
+            annual_suffix.sub('', reference), annual_suffix.sub('', series)))
+        for reference in (title, alt_title) if reference
+    )
 
 
 def match_year(
@@ -238,13 +252,7 @@ def folder_extraction_filter(
     Returns:
         bool: Whether the file should be kept or not.
     """
-    annual = 'annual' in volume_data.title.lower()
-    matching_annual = file_data['annual'] == annual
-
-    matching_title = match_title(
-        file_data['series'],
-        volume_data.title
-    )
+    matching_title = match_release_title(volume_data.title, None, file_data['series'], file_data['annual'])
 
     matching_year = match_year(
         volume_data.year,
@@ -272,7 +280,6 @@ def folder_extraction_filter(
 
     return (
         matching_title
-        and matching_annual
         and matching_special_version
         and (
             matching_year
@@ -422,18 +429,13 @@ def check_search_result_match(
     Returns:
         SearchResultMatchData: Whether the search result passes the filter.
     """
-    annual = 'annual' in volume_data.title.lower()
-
     if blocklist_contains(result['link']):
         return {'match': False, 'match_issue': 'Link is blocklisted'}
 
-    if result['annual'] != annual:
+    if result['annual'] != ('annual' in volume_data.title.lower()):
         return {'match': False, 'match_issue': 'Annual conflict'}
 
-    if not (
-        match_title(volume_data.title, result['series'])
-        or match_title(volume_data.alt_title or '', result['series'])
-    ):
+    if not match_release_title(volume_data.title, volume_data.alt_title, result['series'], result['annual']):
         return {'match': False, 'match_issue': "Titles don't match"}
 
     if not match_volume_number(

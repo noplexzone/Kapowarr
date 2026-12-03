@@ -214,23 +214,26 @@ def archive_contains_issues(archive_file: str) -> bool:
     issue.
 
     Args:
-        archive_file (str): The archive file to check. Must have the zip or rar
-            extension.
+        archive_file (str): The ZIP/CBZ or RAR/CBR archive to check.
 
     Returns:
         bool: Whether the archive file contains complete issue files.
     """
     ext = splitext(archive_file)[1].lower()
 
-    if ext == '.zip':
+    if ext in ('.zip', '.cbz'):
         with ZipFile(archive_file, "r") as zip:
-            namelist = zip.namelist()
+            namelist = [entry.filename for entry in zip.infolist() if not entry.is_dir()]
 
-    elif ext == '.rar':
-        namelist = run_rar([
+    elif ext in ('.rar', '.cbr'):
+        listing = run_rar([
             "lb", # List archive contents bare
+            "-ed", # Omit directories
             archive_file # Archive to list contents of
-        ]).stdout.split("\n")[:-1]
+        ])
+        if listing.returncode != 0:
+            return False
+        namelist = listing.stdout.splitlines()
 
     else:
         return False

@@ -124,9 +124,8 @@ function loadStatus(apiKey) {
 async function checkSabImportFolders(apiKey, button) {
 	const results = document.querySelector('#sab-import-results');
 	const messages = {
-		reachable: 'Mapped folder is readable.',
-		mapping_missing: 'No matching Remote Path Mapping. Check Settings → Download Clients.',
-		unreadable: 'Mapped folder is missing or unreadable. Check the local path and container permissions.',
+		reachable: 'Completed folder is readable.',
+		unreadable: 'Completed folder is missing or unreadable. Check container mounts, permissions, or Remote Path Mappings.',
 		unverified: 'Could not verify the completed folder. Check the connection, API key, and category in Settings → Download Clients.'
 	};
 

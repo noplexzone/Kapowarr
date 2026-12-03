@@ -1352,3 +1352,10 @@ def _migrate_sab_failure_message() -> None:
     for table in ('download_queue', 'download_history'):
         if not any(row[1] == 'failure_message' for row in cursor.execute(f'PRAGMA table_info({table});')):
             cursor.execute(f'ALTER TABLE {table} ADD COLUMN failure_message TEXT;')
+
+
+@DatabaseMigrationHandler.register_handler(56)
+def _migrate_sab_target_issue() -> None:
+    cursor = get_db()
+    if not any(row[1] == 'sab_target_issue_id' for row in cursor.execute('PRAGMA table_info(download_queue);')):
+        cursor.execute('ALTER TABLE download_queue ADD COLUMN sab_target_issue_id INTEGER;')

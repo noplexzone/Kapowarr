@@ -32,26 +32,26 @@ _MAX_NZB_BYTES = 16 * 1024 * 1024
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
 _RELEASE_TTL = 30 * 60
 _MAX_RELEASES = 2048
-_releases: OrderedDict[Tuple[int, Optional[int], int, str], Tuple[float, str, str]] = OrderedDict()
+_releases: OrderedDict[Tuple[int, Optional[int], int, str], Tuple[float, str, str, bool]] = OrderedDict()
 _release_lock = Lock()
 
 
 def remember_release(volume_id: int, issue_id: Optional[int], indexer_id: int,
-                     release_id: str, title: str, url: str) -> None:
+                     release_id: str, title: str, url: str, matched: bool) -> None:
     key = (volume_id, issue_id, indexer_id, release_id)
     with _release_lock:
-        _releases[key] = (monotonic() + _RELEASE_TTL, title, url)
+        _releases[key] = (monotonic() + _RELEASE_TTL, title, url, matched)
         _releases.move_to_end(key)
         while len(_releases) > _MAX_RELEASES:
             _releases.popitem(last=False)
 
 
 def find_release(volume_id: int, issue_id: Optional[int], indexer_id: int,
-                 release_id: str) -> Optional[Tuple[str, str]]:
+                 release_id: str) -> Optional[Tuple[str, str, bool]]:
     with _release_lock:
         entry = _releases.get((volume_id, issue_id, indexer_id, release_id))
         if entry and entry[0] > monotonic():
-            return entry[1], entry[2]
+            return entry[1:]
     return None
 
 

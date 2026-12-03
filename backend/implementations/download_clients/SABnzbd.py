@@ -19,9 +19,10 @@ class SABnzbdDownload(ExternalDownload, BaseDirectDownload):
                  web_link: Optional[str], web_title: Optional[str], web_sub_title: Optional[str],
                  forced_match: bool = False, *, external_client: ExternalDownloadClient,
                  external_id: str, needs_import: bool = False, import_message: Optional[str] = None,
-                 failure_message: Optional[str] = None):
+                 failure_message: Optional[str] = None, target_issue_id: Optional[int] = None):
         self._external_client = external_client
         self._external_id = external_id
+        self.force_match = forced_match
         self.import_message = import_message
         self.failure_message = failure_message
         self.warning_message: Optional[str] = None
@@ -29,8 +30,9 @@ class SABnzbdDownload(ExternalDownload, BaseDirectDownload):
         self._id = None
         self._volume_id = volume_id
         self._covered_issues = covered_issues
-        self._issue_id = None
-        if isinstance(covered_issues, float):
+        self.target_issue_id = target_issue_id
+        self._issue_id = target_issue_id
+        if target_issue_id is None and not forced_match and isinstance(covered_issues, float):
             try:
                 self._issue_id = Issue.from_volume_and_calc_number(volume_id, covered_issues).id
             except IssueNotFound:

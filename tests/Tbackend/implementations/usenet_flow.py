@@ -13,6 +13,7 @@ from zipfile import ZipFile
 
 from backend.base.helpers import Singleton
 from backend.features.download_queue import DownloadHandler
+from backend.features.search_full import auto_search
 from backend.implementations.download_clients.SABnzbd import SABnzbdDownload
 from backend.implementations.external_client_manager import ExternalClients
 from backend.implementations.indexer_client_manager import IndexerClients
@@ -138,8 +139,20 @@ def import_after_restart(db_file: str, queue_id: str, job_id: str, mode: str) ->
 
 
 class UsenetFlowTest(TestCase):
+    def test_annual_matches_and_imports(self):
+        self._check_grab_and_import(restart=False, automatic=True, variant='annual')
+
+    def test_confirmed_mismatch_keeps_strict_import(self):
+        self._check_grab_and_import(restart=False, automatic=True, variant='unmatched')
+
+    def test_force_download_targets_selected_issue_across_restart(self):
+        self._check_grab_and_import(restart=True, variant='forced')
+
     def test_completed_job_imports_automatically_without_sab_cleanup(self):
         self._check_grab_and_import(restart=False, automatic=True)
+
+    def test_completed_job_imports_without_mapping_at_same_path(self):
+        self._check_grab_and_import(restart=False, automatic=True, same_path=True)
 
     def test_manual_grab_tracks_uuid_and_imports_from_category_job_folder(self):
         self._check_grab_and_import(restart=False)
@@ -170,13 +183,23 @@ class UsenetFlowTest(TestCase):
 
     def _check_grab_and_import(self, *, restart: bool, automatic: bool = False, interrupt: str = '',
                                failure: bool = False, warning: bool = False, recheck_outage: bool = False,
-                               block_release: bool = False):
+                               block_release: bool = False, same_path: bool = False, variant: str = ''):
         restart_while_active = restart and automatic
         published = interrupt == 'after-publish'
         published_snapshot = None
-        filename = 'Alpha #1 (2020).cbz'
+        filename = {'annual': 'Deathlok v1 Annual 001 (1992).cbz',
+                    'unmatched': 'Wrong Series #99 (1990).cbz',
+                    'forced': 'Wrong Series #99 (1990).cbz'}.get(variant, 'Alpha #1 (2020).cbz')
+        imported_name = filename
+        series, year = ('Deathlok Annual', 1992) if variant == 'annual' else ('Alpha', 2020)
         feed_body = FEED.replace(b'https://indexer.invalid/?apikey=fixture-key',
                                  b'/download?apikey=fixture-key')
+        feed_body = feed_body.replace(b'Alpha #1 (2020).cbz', filename.encode())
+        if variant == 'annual':
+            feed_body = feed_body.replace(b'</channel>', b'''<item><title>Deathlok v1 Annual 002 (1992)</title>
+<guid>other-annual</guid><enclosure url="/download?apikey=fixture-key" /></item>
+<item><title>Deathlok v1 001 (1992)</title><guid>regular-issue</guid>
+<enclosure url="/download?apikey=fixture-key" /></item></channel>''')
         if block_release:
             feed_body = feed_body.replace(b'</channel>', ALTERNATE_RELEASE + b'</channel>')
         queue = (200, {'queue': {'slots': []}})
@@ -188,7 +211,7 @@ class UsenetFlowTest(TestCase):
         may_complete = Event()
         may_recover = Event()
         import_started, may_import = Event(), Event()
-        verify_import_state = automatic and not restart
+        verify_import_state = automatic and not restart and variant != 'unmatched'
 
         def sab_responses():
             yield accepted
@@ -240,11 +263,14 @@ class UsenetFlowTest(TestCase):
                 (patch('backend.features.download_queue.Constants.EXTERNAL_CLIENT_UPDATE_INTERVAL', .05)
                  if failure or warning or recheck_outage else nullcontext()), \
                 newznab_fixture(feed_body) as (feed, indexer_calls), \
-                sab_fixture(sab_responses()) as (sab, sab_calls):
+                sab_fixture(sab_responses(), completed_folder=lambda: completed_root) as (sab, sab_calls):
             base = Path(temp).resolve()
             volume = base / 'library' / 'Alpha'
             volume.mkdir(parents=True)
             source = base / 'completed' / 'comics' / 'job' / filename
+            completed_root = str(source.parent.parent) if same_path else '/sab/complete/comics'
+            if same_path:
+                history[1]['history']['slots'][0]['storage'] = str(source.parent)
             source.parent.mkdir(parents=True)
             downloads = base / 'downloads'
             downloads.mkdir()
@@ -270,11 +296,11 @@ class UsenetFlowTest(TestCase):
                     (id, download_type, client_type, enabled, title, base_url, api_token, category)
                     VALUES (4, 3, 'SABnzbd', 1, 'Fixture', ?, 'fixture-key', 'comics')""", (sab,))
                 db.execute('INSERT INTO root_folders VALUES (1, ?)', (str(volume.parent),))
-                db.execute("""INSERT INTO volumes (id, comicvine_id, title, root_folder, folder, year)
-                    VALUES (1, 101, 'Alpha', 1, ?, 2020)""", (str(volume),))
+                db.execute("""INSERT INTO volumes (id, comicvine_id, title, root_folder, folder, year, monitored)
+                    VALUES (1, 101, ?, 1, ?, ?, 1)""", (series, str(volume), year))
                 db.execute("""INSERT INTO issues
-                    (id, volume_id, comicvine_id, issue_number, calculated_issue_number, date)
-                    VALUES (1, 1, 201, '1', 1, '2020-01-01')""")
+                    (id, volume_id, comicvine_id, issue_number, calculated_issue_number, date, monitored)
+                    VALUES (1, 1, 201, '1', 1, ?, 1)""", (f'{year}-01-01',))
                 commit()
             handler = DownloadHandler()
             try:
@@ -283,23 +309,57 @@ class UsenetFlowTest(TestCase):
                         'external_download_client_id': 4, 'remote_path': '/sab/complete/comics',
                         'local_path': str(base / 'completed' / 'comics')
                     }
-                    if automatic:
+                    if automatic and not same_path:
                         mapping = api.post('/api/remotemapping', query_string=auth, json=mapping_data)
                         self.assertLess(mapping.status_code, 300, mapping.json)
-                    search = api.get('/api/issues/1/manualsearch', query_string=auth)
+                    scope = '/api/volumes/1' if variant == 'forced' else '/api/issues/1'
+                    search = api.get(f'{scope}/manualsearch', query_string=auth)
                     self.assertEqual(search.status_code, 200)
                     release, = [row for row in search.json['result'] if row['display_title'] == filename]
-                    self.assertTrue(release['match'])
+                    self.assertEqual(release['match'], variant not in ('unmatched', 'forced'))
+                    if variant == 'annual':
+                        reasons = {row['display_title']: row['match_issue'] for row in search.json['result']}
+                        self.assertEqual(reasons['Deathlok v1 Annual 002 (1992)'], "Issue numbers don't match")
+                        self.assertEqual(reasons['Deathlok v1 001 (1992)'], 'Annual conflict')
                     self.assertFalse(release['search_only'])
                     self.assertNotIn('fixture-key', str(release))
                     selection = {key: release[key] for key in ('link', 'indexer_id')}
                     selection['force_match'] = False
-                    grab = api.post('/api/issues/1/download', query_string=auth, json=selection)
+                    if variant in ('unmatched', 'forced'):
+                        with app.app_context():
+                            counts = len(indexer_calls), len(sab_calls)
+                            self.assertEqual(auto_search(1, 1), [])
+                            self.assertEqual((len(indexer_calls), len(sab_calls)), counts)
+                        rejected = api.post(f'{scope}/download', query_string=auth, json=selection)
+                        self.assertEqual(rejected.json['result']['reason'], 'no_matches')
+                        if variant == 'forced':
+                            selection['force_match'] = True
+                            rejected = api.post(f'{scope}/download', query_string=auth, json=selection)
+                            self.assertEqual(rejected.status_code, 400, rejected.json)
+                            selection['target_issue_id'] = 1
+                        else:
+                            selection['allow_unmatched'] = True
+                        block = api.post('/api/blocklist', query_string=auth, json={
+                            'download_link': release['link'], 'download_service': 'Usenet',
+                            'web_title': filename, 'volume_id': 1, 'reason_id': 4,
+                        })
+                        self.assertEqual(block.status_code, 201, block.json)
+                        self.assertIsNone(block.json['result']['web_link'])
+                        rejected = api.post(f'{scope}/download', query_string=auth, json=selection)
+                        self.assertEqual(rejected.json['result']['reason'], 'release_blocklisted')
+                        block_id = block.json['result']['id']
+                        self.assertEqual(api.delete(f'/api/blocklist/{block_id}', query_string=auth).status_code, 200)
+                        self.assertEqual((len(indexer_calls), len(sab_calls)), counts)
+                    grab = api.post(f'{scope}/download', query_string=auth, json=selection)
                     self.assertEqual(grab.status_code, 201, grab.json)
                     download, = handler.queue
                     assert isinstance(download, SABnzbdDownload)
                     remove_route = f'/api/activity/queue/{download.id}'
                     self.assertEqual(download.external_id, UUID_JOB)
+                    if variant == 'forced':
+                        with app.app_context():
+                            row = get_db().execute('SELECT force_original_name, sab_target_issue_id FROM download_queue').fetchone()
+                            self.assertEqual(tuple(row), (True, 1))
                     worker = download.download_thread
                     assert worker is not None
                     if restart_while_active:
@@ -364,6 +424,15 @@ class UsenetFlowTest(TestCase):
                             self.assertEqual(removed.status_code, 200, removed.json)
                             self.assertEqual(api.get('/api/activity/queue', query_string=auth).json['result'], [])
                             self.assertEqual((len(indexer_calls), len(sab_calls)), counts)
+                    elif variant == 'unmatched':
+                        pending, = api.get('/api/activity/queue', query_string=auth).json['result']
+                        self.assertEqual(pending['status'], 'needs import')
+                        self.assertIn('filename does not unambiguously match', pending['import_message'])
+                        self.assertEqual(list(volume.iterdir()), [])
+                        self.assertEqual([p for p, _ in indexer_calls].count('/download'), 1)
+                        self.assertEqual(len([1 for method, _, _ in sab_calls if method == 'POST']), 1)
+                        self.assertEqual(source.read_bytes(), originals[filename])
+                        return
                     elif automatic:
                         if not restart_while_active:
                             self.assertEqual(api.get('/api/activity/queue', query_string=auth).json['result'], [])
@@ -378,7 +447,7 @@ class UsenetFlowTest(TestCase):
                         self.assertIs(pending[0]['mapping_blocked'], True)
                         self.assertEqual(api.delete(remove_route, query_string=auth,
                                                     json={'blocklist': True}).status_code, 400)
-                        duplicate = api.post('/api/issues/1/download', query_string=auth, json=selection)
+                        duplicate = api.post(f'{scope}/download', query_string=auth, json=selection)
                         self.assertEqual(duplicate.json['result'], [])
                         route = f'/api/activity/queue/{download.id}/import'
                         blocked = api.post(route, query_string=auth)
@@ -457,9 +526,16 @@ class UsenetFlowTest(TestCase):
                 writes = [params for method, _, params in sab_calls if method == 'POST']
                 self.assertEqual(len(writes), 1)
                 self.assertEqual((writes[0]['mode'], writes[0]['cat']), (['addfile'], ['comics']))
-                self.assertTrue(all(params['nzo_ids'] == [UUID_JOB] for method, _, params in sab_calls if method == 'GET'))
+                self.assertTrue(all(params['nzo_ids'] == [UUID_JOB] for method, _, params in sab_calls
+                                    if method == 'GET' and params['mode'] != ['get_config']))
+                if same_path:
+                    config_calls = [params for method, _, params in sab_calls
+                                    if method == 'GET' and params['mode'] == ['get_config']]
+                    self.assertEqual([call['section'] for call in config_calls], [['categories']])
                 with app.app_context():
                     db = get_db()
+                    if same_path:
+                        self.assertIsNone(db.execute('SELECT 1 FROM remote_mappings').fetchone())
                     self.assertIsNone(db.execute('SELECT 1 FROM blocklist').fetchone())
                     if failure:
                         row, = db.execute('SELECT issue_id, success, failure_message FROM download_history').fetchall()
@@ -477,7 +553,12 @@ class UsenetFlowTest(TestCase):
                     else:
                         result, = db.execute('SELECT issue_id, success FROM download_history').fetchall()
                         self.assertEqual(tuple(result), (1, True))
-                        self.assertEqual(tuple(db.execute('SELECT issue_id, filepath FROM issues_files JOIN files ON file_id=id').fetchone()), (1, str(volume / filename)))
+                        linked, = db.execute('SELECT issue_id, filepath FROM issues_files JOIN files ON file_id=id').fetchall()
+                        imported_name = Path(linked['filepath']).name if variant == 'forced' else filename
+                        if variant == 'forced':
+                            self.assertNotEqual(imported_name, filename)
+                            self.assertIn('Alpha', imported_name)
+                        self.assertEqual(tuple(linked), (1, str(volume / imported_name)))
                         self.assertIsNone(db.execute('SELECT 1 FROM download_queue').fetchone())
                 if failure:
                     self.assertEqual(list(volume.iterdir()), [])
@@ -489,7 +570,7 @@ class UsenetFlowTest(TestCase):
                     self.assertEqual((volume / filename).read_bytes(), originals[filename])
                 else:
                     self.assertEqual({p.name: p.read_bytes() for p in volume.iterdir()},
-                                     {filename: originals[filename]})
+                                     {imported_name: originals[filename]})
             finally:
                 may_recover.set()
                 may_complete.set()

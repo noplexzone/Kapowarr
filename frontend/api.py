@@ -1289,6 +1289,10 @@ def api_volume_manual_search(id: int):
 @auth
 def api_volume_download(id: int):
     Library.get_volume(id)
+    return _manual_download(id, None)
+
+
+def _manual_download(volume_id: int, issue_id: Union[int, None]):
     data = request.get_json()
 
     if not isinstance(data, dict):
@@ -1309,12 +1313,21 @@ def api_volume_download(id: int):
     if not isinstance(data["indexer_id"], int):
         raise InvalidKeyValue("indexer_id", data["indexer_id"])
 
+    target_issue_id = data.get('target_issue_id')
+    if target_issue_id is not None and (type(target_issue_id) is not int or target_issue_id <= 0):
+        raise InvalidKeyValue('target_issue_id', target_issue_id)
+    allow_unmatched = data.get('allow_unmatched', False)
+    if not isinstance(allow_unmatched, bool):
+        raise InvalidKeyValue('allow_unmatched', allow_unmatched)
+
     result = DownloadHandler().add(
         data["link"],
         indexer_id=data["indexer_id"],
-        volume_id=id,
-        issue_id=None,
-        force_match=data["force_match"]
+        volume_id=volume_id,
+        issue_id=issue_id,
+        force_match=data["force_match"],
+        target_issue_id=target_issue_id,
+        allow_unmatched=allow_unmatched
     )
     return return_api(result, code=201)
 
@@ -1336,34 +1349,7 @@ def api_issue_manual_search(id: int):
 @auth
 def api_issue_download(id: int):
     volume_id = Library.get_issue(id).get_data().volume_id
-    data = request.get_json()
-
-    if not isinstance(data, dict):
-        raise InvalidKeyValue("body", data)
-
-    if "link" not in data:
-        raise KeyNotFound("link")
-    if not isinstance(data["link"], str):
-        raise InvalidKeyValue("link", data["link"])
-
-    if "force_match" not in data:
-        raise KeyNotFound("force_match")
-    if not isinstance(data["force_match"], bool):
-        raise InvalidKeyValue("force_match", data["force_match"])
-
-    if "indexer_id" not in data:
-        raise KeyNotFound("indexer_id")
-    if not isinstance(data["indexer_id"], int):
-        raise InvalidKeyValue("indexer_id", data["indexer_id"])
-
-    result = DownloadHandler().add(
-        data["link"],
-        indexer_id=data["indexer_id"],
-        volume_id=volume_id,
-        issue_id=id,
-        force_match=data["force_match"]
-    )
-    return return_api(result, code=201)
+    return _manual_download(volume_id, id)
 
 
 @api.route('/activity/queue', methods=['GET', 'DELETE'])
@@ -1464,7 +1450,7 @@ def api_blocklist():
             raise InvalidKeyValue(value=data)
 
         web_link = data.get('web_link')
-        if not (web_link and isinstance(web_link, str)):
+        if web_link is not None and not (web_link and isinstance(web_link, str)):
             raise InvalidKeyValue('web_link', web_link)
 
         web_title = data.get('web_title')
@@ -1508,6 +1494,9 @@ def api_blocklist():
                 raise InvalidKeyValue(
                     'download_service', data['download_service']
                 )
+
+        if web_link is None and not (download_service == DownloadService.USENET and download_link):
+            raise InvalidKeyValue('web_link', web_link)
 
         volume_id = data.get('volume_id')
         if not (volume_id and isinstance(volume_id, int)):

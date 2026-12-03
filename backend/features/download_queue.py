@@ -897,78 +897,46 @@ class DownloadHandler(metaclass=Singleton):
 
 
 # region Download History
+HISTORY_PAGE_SIZE = 50
+
+
 def get_download_history(
     volume_id: Union[int, None] = None,
     issue_id: Union[int, None] = None,
-    offset: int = 0
-) -> List[Dict[str, Any]]:
-    """Get the download history in blocks of 50.
+    offset: int = 0,
+    outcome: Union[str, None] = None
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """Get one history page and whether another page exists."""
+    if not 0 <= offset <= (2**63 - 1) // HISTORY_PAGE_SIZE:
+        raise InvalidKeyValue('offset')
 
-    Args:
-        volume_id (Union[int, None], optional): Get the history of a specific
-            volume.
-            Defaults to None.
-
-        issue_id (Union[int, None], optional): Get the history of a specific
-            issue. No need to supply volume_id in order to get issue history.
-            Defaults to None.
-
-        offset (int, optional): The offset of the list. The higher the number,
-            the deeper into history you go.
-            Defaults to 0.
-
-    Returns:
-        List[Dict[str, Any]]: The history entries.
-    """
+    conditions = []
+    params = {'limit': HISTORY_PAGE_SIZE + 1, 'offset': offset * HISTORY_PAGE_SIZE}
     if issue_id is not None:
-        comm = """
-            SELECT
-                web_link, web_title, web_sub_title,
-                file_title,
-                volume_id, issue_id,
-                source, downloaded_at, success, failure_message
-            FROM download_history
-            WHERE issue_id = :issue_id
-            ORDER BY downloaded_at DESC
-            LIMIT 50
-            OFFSET :offset;
-            """
-
+        conditions.append('issue_id = :issue_id')
+        params['issue_id'] = issue_id
     elif volume_id is not None:
-        comm = """
-            SELECT
-                web_link, web_title, web_sub_title,
-                file_title,
-                volume_id, issue_id,
-                source, downloaded_at, success, failure_message
-            FROM download_history
-            WHERE volume_id = :volume_id
-            ORDER BY downloaded_at DESC
-            LIMIT 50
-            OFFSET :offset;
-            """
+        conditions.append('volume_id = :volume_id')
+        params['volume_id'] = volume_id
 
-    else:
-        comm = """
-            SELECT
-                web_link, web_title, web_sub_title,
-                file_title,
-                volume_id, issue_id,
-                source, downloaded_at, success, failure_message
-            FROM download_history
-            ORDER BY downloaded_at DESC
-            LIMIT 50
-            OFFSET :offset;
-            """
+    if outcome in ('success', 'failed'):
+        conditions.append('success = :success')
+        params['success'] = int(outcome == 'success')
+    elif outcome == 'unknown':
+        conditions.append('success IS NULL')
+    elif outcome is not None:
+        raise InvalidKeyValue('outcome')
 
-    return get_db().execute(
-        comm,
-        {
-            'issue_id': issue_id,
-            'volume_id': volume_id,
-            'offset': offset * 50
-        }
-    ).fetchalldict()
+    where = 'WHERE ' + ' AND '.join(conditions) if conditions else ''
+    rows = get_db().execute(f"""
+        SELECT web_link, web_title, web_sub_title, file_title, volume_id, issue_id,
+               source, downloaded_at, success, failure_message
+        FROM download_history
+        {where}
+        ORDER BY downloaded_at DESC, rowid DESC
+        LIMIT :limit OFFSET :offset;
+        """, params).fetchalldict()
+    return rows[:HISTORY_PAGE_SIZE], len(rows) > HISTORY_PAGE_SIZE
 
 
 def delete_download_history() -> None:

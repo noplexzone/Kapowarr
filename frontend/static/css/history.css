@@ -6,6 +6,10 @@
 	overflow-x: auto;
 }
 
+#history-status:empty {
+	display: none;
+}
+
 table {
 	width: 100%;
 	min-width: 30rem;

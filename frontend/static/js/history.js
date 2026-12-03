@@ -1,84 +1,104 @@
-const HistoryEls = {
-	table: document.querySelector('#history'),
-	page_turner: {
-		container: document.querySelector('.page-turner'),
-		previous: document.querySelector('#previous-page'),
-		next: document.querySelector('#next-page'),
-		number: document.querySelector('#page-number')
-	},
-	buttons: {
-		refresh: document.querySelector('#refresh-button'),
-		clear: document.querySelector('#clear-button')
-	},
-	entry: document.querySelector('.pre-build-els .history-entry')
-};
+const historyTable = document.querySelector('#history');
+const historyEntry = document.querySelector('.pre-build-els .history-entry');
+const historyOutcome = document.querySelector('#history-outcome');
+const historyStatus = document.querySelector('#history-status');
+const previousPage = document.querySelector('#previous-page');
+const nextPage = document.querySelector('#next-page');
+const pageNumber = document.querySelector('#page-number');
+const refreshHistory = document.querySelector('#refresh-button');
+const clearHistory = document.querySelector('#clear-button');
 
-var offset = 0;
+let offset = 0;
+let outcome = '';
+let hasMore = false;
+let busy = false;
 
-function fillHistory(api_key) {
-	fetchAPI('/activity/history', api_key, {offset: offset})
-	.then(json => {
-		HistoryEls.table.innerHTML = '';
-		json.result.forEach(obj => {
-			const entry = HistoryEls.entry.cloneNode(true);
+function syncHistoryControls() {
+	historyOutcome.disabled = refreshHistory.disabled = busy;
+	previousPage.disabled = busy || offset === 0;
+	nextPage.disabled = busy || !hasMore;
+	clearHistory.disabled = busy || Boolean(outcome) || !historyTable.rows.length;
+}
 
-			const title = entry.querySelector('a');
-            title.href = obj.web_link;
-			title.innerText = obj.web_title;
-            title.title = obj.web_title;
-            if (obj.web_sub_title !== null)
-                title.title += `\n\n${obj.web_sub_title}`;
+function renderHistory(rows) {
+	const entries = rows.map(row => {
+		const entry = historyEntry.cloneNode(true);
+		const title = entry.cells[0].querySelector('a');
+		if (row.web_link) title.href = row.web_link;
+		title.textContent = row.web_title;
+		title.title = [row.web_title, row.web_sub_title].filter(Boolean).join('\n\n');
 
-            if (obj.file_title !== null) {
-                const vol_link = entry.querySelector('td:nth-child(2) a')
-                vol_link.innerText = obj.file_title;
-                if (obj.volume_id !== null)
-                    vol_link.href = `${url_base}/volumes/${obj.volume_id}`;
-            };
-
-            if (obj.source !== null)
-                entry.querySelector('td:nth-child(3)').innerText = obj.source;
-
-			let d = new Date(obj.downloaded_at * 1000);
-			let formatted_date = d.toLocaleString('en-CA').slice(0,10) + ' ' + d.toTimeString().slice(0,5);
-			entry.querySelector('td:nth-child(4)').innerText = formatted_date;
-			
-			if (obj.success !== null)
-				entry.querySelector('td:nth-child(5)').textContent = obj.success ? 'Success'
-					: obj.failure_message ? `Failed — ${obj.failure_message}` : 'Failed';
-
-			HistoryEls.table.appendChild(entry);
-		});
+		const file = entry.cells[1].querySelector('a');
+		file.textContent = row.file_title;
+		if (row.file_title && row.volume_id !== null) file.href = `${url_base}/volumes/${row.volume_id}`;
+		entry.cells[2].textContent = row.source;
+		const date = new Date(row.downloaded_at * 1000);
+		entry.cells[3].textContent = date.toLocaleString('en-CA').slice(0, 10) + ' ' + date.toTimeString().slice(0, 5);
+		entry.cells[4].textContent = row.success === null ? 'Unknown' : row.success ? 'Success'
+			: row.failure_message ? `Failed — ${row.failure_message}` : 'Failed';
+		return entry;
 	});
-};
+	historyTable.replaceChildren(...entries);
+}
 
-function clearHistory(api_key) {
-	sendAPI('DELETE', '/activity/history', api_key)
+async function loadHistory(apiKey, page = offset, filter = outcome) {
+	if (busy) return;
+	busy = true;
+	syncHistoryControls();
+	historyStatus.textContent = 'Loading history…';
+	try {
+		const params = filter ? {offset: page, outcome: filter} : {offset: page};
+		let data = await fetchAPI('/activity/history', apiKey, params);
+		if (!data) return;
+		// Another session may have cleared history while this page was open.
+		if (page > 0 && !data.result.length) {
+			page = 0;
+			data = await fetchAPI('/activity/history', apiKey, {...params, offset: page});
+			if (!data) return;
+		}
+		renderHistory(data.result);
+		offset = page;
+		outcome = filter;
+		hasMore = data.has_more;
+		pageNumber.textContent = `Page ${offset + 1}`;
+		historyStatus.textContent = data.result.length ? ''
+			: outcome ? 'No entries match this outcome.' : 'No download history.';
+	} catch {
+		historyStatus.textContent = 'Could not load download history. Try Refresh.';
+	} finally {
+		historyOutcome.value = outcome;
+		busy = false;
+		syncHistoryControls();
+	}
+}
+
+async function deleteHistory(apiKey) {
+	if (clearHistory.disabled || !window.confirm('Clear all Kapowarr download history? This does not change the download client.')) return;
+	busy = true;
+	syncHistoryControls();
+	try {
+		const response = await sendAPI('DELETE', '/activity/history', apiKey);
+		if (!response) return;
+	} catch {
+		historyStatus.textContent = 'Could not clear download history. Try again.';
+		return;
+	} finally {
+		busy = false;
+		syncHistoryControls();
+	}
+	renderHistory([]);
 	offset = 0;
-	HistoryEls.page_turner.number.innerText = 'Page 1';
-	HistoryEls.table.innerHTML = '';
-};
+	hasMore = false;
+	pageNumber.textContent = 'Page 1';
+	await loadHistory(apiKey);
+}
 
-function reduceOffset(api_key) {
-	if (offset === 0) return;
-	offset--;
-	HistoryEls.page_turner.number.innerText = `Page ${offset + 1}`;
-	fillHistory(api_key);
-};
-
-function increaseOffset(api_key) {
-	if (HistoryEls.table.innerHTML === '') return;
-	offset++;
-	HistoryEls.page_turner.number.innerText = `Page ${offset + 1}`;
-	fillHistory(api_key);
-};
-
-// code run on load
-usingApiKey()
-.then(api_key => {
-	fillHistory(api_key);
-	HistoryEls.buttons.refresh.onclick = e => fillHistory(api_key);
-	HistoryEls.buttons.clear.onclick = e => clearHistory(api_key);
-	HistoryEls.page_turner.previous.onclick = e => reduceOffset(api_key);
-	HistoryEls.page_turner.next.onclick = e => increaseOffset(api_key);
+syncHistoryControls();
+usingApiKey().then(apiKey => {
+	refreshHistory.onclick = () => loadHistory(apiKey);
+	clearHistory.onclick = () => deleteHistory(apiKey);
+	previousPage.onclick = () => loadHistory(apiKey, offset - 1);
+	nextPage.onclick = () => loadHistory(apiKey, offset + 1);
+	historyOutcome.onchange = () => loadHistory(apiKey, 0, historyOutcome.value);
+	loadHistory(apiKey);
 });

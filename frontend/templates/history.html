@@ -11,7 +11,7 @@
 {% block pre_build_rows %}
 <tr class="history-entry">
 	<td>
-		<a href="" target="_blank"></a>
+		<a target="_blank" rel="noopener noreferrer"></a>
 	</td>
     <td>
         <a></a>
@@ -28,10 +28,17 @@
 		<div class="tool-bar">
 			{{ icon_button("refresh-button", "Refresh the list", "refresh.svg", "Refresh") }}
 			{{ icon_button("clear-button", "Clear History", "delete.svg", "Clear History") }}
+			<select id="history-outcome" aria-label="Filter by outcome" disabled>
+				<option value="">All outcomes</option>
+				<option value="success">Success</option>
+				<option value="failed">Failed</option>
+				<option value="unknown">Unknown</option>
+			</select>
 		</div>
 	</section>
 	<div class="main-window">
 		{{ page_turner() }}
+		<p id="history-status" role="status">Loading history…</p>
 		<div class="table-container">
 			<table>
 				<thead>

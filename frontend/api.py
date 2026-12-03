@@ -1409,11 +1409,10 @@ def api_download_history():
         volume_id: int = extract_key(request, 'volume_id', False)
         issue_id: int = extract_key(request, 'issue_id', False)
         offset: int = extract_key(request, 'offset', False)
-        result = get_download_history(
-            volume_id, issue_id,
-            offset
+        result, has_more = get_download_history(
+            volume_id, issue_id, offset, request.args.get('outcome')
         )
-        return return_api(result)
+        return {'error': None, 'result': result, 'has_more': has_more}, 200
 
     elif request.method == 'DELETE':
         delete_download_history()

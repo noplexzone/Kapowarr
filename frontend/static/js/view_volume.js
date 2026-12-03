@@ -329,6 +329,7 @@ function showManualSearch(api_key, issue_id=null) {
 	const table = document.querySelector('#search-result-table');
 	const tbody = table.querySelector('tbody');
 
+	message.textContent = 'Searching…';
 	hide([table], [message]);
 
 	// Show window
@@ -414,6 +415,8 @@ function showManualSearch(api_key, issue_id=null) {
 		});
 
 		hide([message], [table]);
+	}).catch(() => {
+		message.textContent = 'Could not load search results. Close this window and try again.';
 	});
 };
 
@@ -996,7 +999,13 @@ function showInfoWindow(window) {
 usingApiKey()
 .then(api_key => {
 	fetchAPI(`/volumes/${volume_id}`, api_key)
-	.then(json => fillPage(json.result, api_key))
+	.then(json => {
+		if (!json) return;
+		fillPage(json.result, api_key);
+		const issueId = Number(document.querySelector('main').dataset.searchIssueId);
+		if (issueId && json.result.issues.some(issue => issue.id === issueId))
+			showManualSearch(api_key, issueId);
+	})
 	.catch(e => {
 		if (e.status === 404)
 			window.location.href = `${url_base}/`
@@ -1024,7 +1033,7 @@ usingApiKey()
 	document.querySelector('#submit-manage-issues').onclick =
 	e => submitManagedIssues(api_key);
 
-	socket.on(
+	socket?.on(
 		'downloaded_status',
 		data => {
 			if (data.volume_id !== volume_id)

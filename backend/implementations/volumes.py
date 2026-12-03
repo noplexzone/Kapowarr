@@ -878,7 +878,33 @@ class Volume:
 
 
 # region Library
+# Used by the Wanted page and the library's Wanted filters. Completion counts
+# intentionally still cover the entire monitored collection.
+MISSING_ISSUE = """
+    volumes.monitored = 1 AND i.monitored = 1
+    AND date(i.date, '+0 days') = i.date
+    AND i.date <= date('now')
+    AND NOT EXISTS (SELECT 1 FROM issues_files WHERE issue_id = i.id)
+"""
+MISSING_PAGE_SIZE = 50
+
+
 class Library:
+    @staticmethod
+    def get_missing_issues(offset: int = 0) -> Tuple[List[Dict[str, Any]], bool]:
+        if not 0 <= offset <= (2**63 - 1) // MISSING_PAGE_SIZE:
+            raise InvalidKeyValue('offset')
+        rows = get_db().execute(f"""
+            SELECT i.id, i.volume_id, i.issue_number, i.title, i.date,
+                   volumes.title AS volume_title, volumes.year AS volume_year,
+                   volumes.volume_number
+            FROM issues i JOIN volumes ON volumes.id = i.volume_id
+            WHERE {MISSING_ISSUE}
+            ORDER BY i.date, volumes.title COLLATE NOCASE, i.calculated_issue_number, i.id
+            LIMIT ? OFFSET ?;
+            """, (MISSING_PAGE_SIZE + 1, offset * MISSING_PAGE_SIZE)).fetchalldict()
+        return rows[:MISSING_PAGE_SIZE], len(rows) > MISSING_PAGE_SIZE
+
     @classmethod
     def get_public_volumes(
         cls,
@@ -949,6 +975,10 @@ class Library:
                 (
                     SELECT COUNT(DISTINCT issue_id) FROM issues_to_files WHERE monitored = 1
                 ) AS issues_downloaded_monitored,
+                (
+                    SELECT COUNT(*) FROM issues i
+                    WHERE i.volume_id = volumes.id AND {MISSING_ISSUE}
+                ) AS missing_issues,
                 (
                     SELECT SUM(size) FROM (SELECT DISTINCT id, size FROM issues_to_files)
                 ) AS total_size

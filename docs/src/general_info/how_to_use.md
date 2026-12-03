@@ -19,6 +19,12 @@ On the library page, open **Custom filters** to combine publisher, year, root fo
 
 Old browser-only presets remain under **This browser only**. Select one and click **Save to library** to copy it to the server. A preset with a removed root folder matches no series until you edit its root. **Update Filtered** refreshes only the matching series and is unavailable when there are no matches.
 
+## Wanted → Missing
+
+Open **Wanted** to see released, monitored issues in monitored series that have no linked file. Issues without a known release date and upcoming issues are not listed. The library's **Wanted** filter and **Missing issues** condition use the same rule; completion counts still cover the entire monitored collection.
+
+Choose **Manual search** beside an issue to open its existing search dialog. Opening Wanted does not search indexers, and opening a search does not grab anything. Use **Refresh** after importing or changing monitoring.
+
 ## Managing the volume
 
 Once you have added volumes to your library, you can click on one to view it. Here you can manage your volume.

@@ -6,7 +6,8 @@
 	overflow-x: auto;
 }
 
-#history-status:empty {
+#history-status:empty,
+#missing-status:empty {
 	display: none;
 }
 

@@ -427,13 +427,13 @@ class LibrarySorting(BaseEnum):
     VOLUME_NUMBER = "volume_number, title, year"
     RECENTLY_ADDED = "id DESC, title, year, volume_number"
     PUBLISHER = "publisher, title, year, volume_number"
-    WANTED = ("issues_downloaded_monitored >= issue_count_monitored, "
+    WANTED = ("missing_issues = 0, "
               "title, year, volume_number")
     RECENTLY_RELEASED = ("(SELECT MAX(date) FROM vol_issues) DESC, "
                          "title, year, volume_number")
     COMPLETION = ("CASE WHEN issue_count_monitored > 0 THEN "
                   "1.0 * issues_downloaded_monitored / issue_count_monitored END, title")
-    MISSING = "issue_count_monitored - issues_downloaded_monitored, title"
+    MISSING = "missing_issues, title"
 
 
 class LibraryFilter(BaseEnum):
@@ -442,7 +442,7 @@ class LibraryFilter(BaseEnum):
     `WHERE ...` SQL statement
     """
 
-    WANTED = "WHERE issues_downloaded_monitored < issue_count_monitored"
+    WANTED = "WHERE missing_issues > 0"
     MONITORED = "WHERE monitored = 1"
     UNMONITORED = "WHERE monitored = 0"
 

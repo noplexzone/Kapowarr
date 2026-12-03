@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% from "base.html" import icon_button, page_turner %}
+{% block title %}Wanted — Missing{% endblock %}
+{% block css %}
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/history.css') }}">
+{% endblock %}
+{% block js %}
+	<script src="{{ url_for('static', filename='js/wanted_missing.js') }}" defer></script>
+{% endblock %}
+{% block main %}
+<main>
+	<section class="tool-bar-container" aria-label="Tool bar">
+		<div class="tool-bar">
+			{{ icon_button("refresh-missing", "Refresh missing issues", "refresh.svg", "Refresh") }}
+		</div>
+	</section>
+	<div class="main-window">
+		<h1>Missing issues</h1>
+		{{ page_turner() }}
+		<p id="missing-status" role="status">Loading missing issues…</p>
+		<div class="table-container">
+			<table aria-label="Missing issues">
+				<thead><tr><th>Series</th><th>Issue</th><th>Released</th><th>Action</th></tr></thead>
+				<tbody id="missing-issues"></tbody>
+			</table>
+		</div>
+	</div>
+</main>
+{% endblock %}

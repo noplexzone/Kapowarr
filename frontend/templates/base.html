@@ -83,6 +83,11 @@
 						class="{% if request.path == '/library-import' %}current-nav{% endif %}"
 					>Library Import</a>
 				</div>
+				<a href="{{url_base}}/wanted/missing"
+					{% if request.path == '/wanted/missing' %}class="current-nav" aria-current="page"{% endif %}>
+					<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>
+					Wanted
+				</a>
 				<a href="{{url_base}}/activity/queue">
 					<svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" style="font-size: 14px;">
 						<path fill="currentColor" d="M464 256A208 208 0 1 1 48 256a208 208 0 1 1 416 0zM0 256a256 256 0 1 0 512 0A256 256 0 1 0 0 256zM232 120V256c0 8 4 15.5 10.7 20l96 64c11 7.4 25.9 4.4 33.3-6.7s4.4-25.9-6.7-33.3L280 243.2V120c0-13.3-10.7-24-24-24s-24 10.7-24 24z"></path>

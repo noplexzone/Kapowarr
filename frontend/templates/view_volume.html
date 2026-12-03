@@ -351,7 +351,7 @@
 	<div id="loading-screen" class="loading-screen">
 		<h2>Loading...</h2>
 	</div>
-	<main class="hidden">
+	<main class="hidden" data-volume-id="{{ volume_id }}"{% if search_issue_id is not none %} data-search-issue-id="{{ search_issue_id }}"{% endif %}>
 		<section class="tool-bar-container" aria-label="Tool bar">
 			<div class="tool-bar">
 				{{ icon_button(

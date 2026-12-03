@@ -1086,6 +1086,14 @@ def api_library_filter(id: int):
     return return_api({'id': id}, error='LibraryFilterNotFound', code=404)
 
 
+@api.route('/wanted/missing', methods=['GET'])
+@error_handler
+@auth
+def api_missing_issues():
+    rows, has_more = Library.get_missing_issues(extract_key(request, 'offset', False))
+    return return_api({'issues': rows, 'has_more': has_more})
+
+
 @api.route('/volumes/stats', methods=['GET'])
 @error_handler
 @auth

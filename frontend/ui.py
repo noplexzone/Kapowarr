@@ -77,8 +77,14 @@ def ui_library_import():
 
 
 @ui.route('/volumes/<id>', methods=methods)
-def ui_view_volume(id):
-    return render('view_volume.html')
+@ui.route('/volumes/<id>/manual-search/<int:issue_id>', methods=methods)
+def ui_view_volume(id, issue_id=None):
+    return render('view_volume.html', volume_id=id, search_issue_id=issue_id)
+
+
+@ui.route('/wanted/missing', methods=methods)
+def ui_missing_issues():
+    return render('wanted_missing.html')
 
 
 @ui.route('/activity/queue', methods=methods)

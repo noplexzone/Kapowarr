@@ -393,7 +393,7 @@ function setupTheme() {
 // code run on load
 
 const url_base = document.querySelector('#url_base').dataset.value;
-const volume_id = parseInt(window.location.pathname.split('/').at(-1)) || null;
+const volume_id = parseInt(document.querySelector('main[data-volume-id]')?.dataset.volumeId ?? window.location.pathname.split('/').at(-1)) || null;
 mapButtons(volume_id);
 
 setupLocalStorage();

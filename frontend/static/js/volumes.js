@@ -278,7 +278,7 @@ async function fetchLibrary(api_key) {
 			(!publisher || (volume.publisher || '').trim().toLowerCase() === publisher.toLowerCase()) &&
 			(!year || Number(volume.year) === Number(year)) &&
 			(!root || Number(volume.root_folder) === Number(root)) &&
-			(!missing || volume.issues_downloaded_monitored < volume.issue_count_monitored)
+			(!missing || volume.missing_issues > 0)
 		);
 		resultsQuery = query;
 		matchingIds = volumes.map(volume => volume.id);

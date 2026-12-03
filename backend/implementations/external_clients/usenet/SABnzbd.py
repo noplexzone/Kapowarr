@@ -1,6 +1,7 @@
 """SABnzbd transport. SAB owns download placement and post-processing."""
 
 from math import isfinite
+from pathlib import PurePosixPath
 from re import fullmatch
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
@@ -44,6 +45,7 @@ def _failure_message(value: Any) -> str:
 
 def _request(base_url: str, token: Optional[str], mode: str, *, write: bool = False,
              upload: Optional[bytes] = None,
+             timeout: int = Constants.REQUEST_TIMEOUT,
              **params: Any) -> Dict[str, Any]:
     if not token:
         raise CredentialInvalid()
@@ -66,7 +68,7 @@ def _request(base_url: str, token: Optional[str], mode: str, *, write: bool = Fa
             data=fields if upload is not None else None,
             files={'nzbfile': ('release.nzb', upload, 'application/x-nzb')}
             if upload is not None else None,
-            timeout=Constants.REQUEST_TIMEOUT, allow_redirects=False
+            timeout=timeout, allow_redirects=False
         ) as response:
             if response.status_code == 401:
                 raise CredentialInvalid()
@@ -102,6 +104,49 @@ def _section(data: Dict[str, Any], mode: str) -> Dict[str, Any]:
     (ECF.TITLE, ECF.ENABLED, ECF.BASE_URL, ECF.API_TOKEN, ECF.CATEGORY)
 )
 class SABnzbd(BaseExternalClient):
+    @staticmethod
+    def completed_folder(base_url: str, api_token: Optional[str],
+                         category: Optional[str]) -> PurePosixPath:
+        """Resolve the configured output root, not any individual job's path."""
+        def config(section: str, **params: str) -> Any:
+            data = _request(base_url, api_token, 'get_config', timeout=5,
+                            section=section, **params).get('config')
+            return data.get(section) if isinstance(data, dict) else None
+
+        categories = config('categories')
+        if not isinstance(categories, list):
+            raise ClientNotWorking(BrokenClientReason.FAILED_PROCESSING_RESPONSE)
+        directories = {item['name']: item.get('dir') for item in categories
+                       if isinstance(item, dict) and isinstance(item.get('name'), str)}
+        name = category or '*'
+        directory = directories.get(name)
+        if directory == '' and name != '*':
+            directory = directories.get('*')
+        if not isinstance(directory, str):
+            raise ClientNotWorking(BrokenClientReason.FAILED_PROCESSING_RESPONSE)
+
+        def posix_path(value: Any) -> PurePosixPath:
+            if not isinstance(value, str) or any(c in value for c in ('\\', '\x00', ':')):
+                raise ClientNotWorking(BrokenClientReason.FAILED_PROCESSING_RESPONSE)
+            path = PurePosixPath(value)
+            if path.anchor == '//' or '..' in path.parts:
+                raise ClientNotWorking(BrokenClientReason.FAILED_PROCESSING_RESPONSE)
+            return path
+
+        category_path = posix_path(directory.removesuffix('*'))
+        if category_path.is_absolute():
+            return category_path
+
+        misc = config('misc', keyword='complete_dir')
+        base = posix_path(misc.get('complete_dir') if isinstance(misc, dict) else None)
+        if not base.is_absolute():
+            status = _request(base_url, api_token, 'fullstatus', timeout=5,
+                              skip_dashboard=1).get('status')
+            base = posix_path(status.get('completedir') if isinstance(status, dict) else None)
+        if not base.is_absolute():
+            raise ClientNotWorking(BrokenClientReason.FAILED_PROCESSING_RESPONSE)
+        return base / category_path
+
     @classmethod
     def test(cls, base_url: str, username: Optional[str] = None,
              password: Optional[str] = None, api_token: Optional[str] = None,

@@ -121,12 +121,47 @@ function loadStatus(apiKey) {
 	.catch(e => console.log(e))
 }
 
+async function checkSabImportFolders(apiKey, button) {
+	const results = document.querySelector('#sab-import-results');
+	const messages = {
+		reachable: 'Mapped folder is readable.',
+		mapping_missing: 'No matching Remote Path Mapping. Check Settings → Download Clients.',
+		unreadable: 'Mapped folder is missing or unreadable. Check the local path and container permissions.',
+		unverified: 'Could not verify the completed folder. Check the connection, API key, and category in Settings → Download Clients.'
+	};
+
+	button.disabled = true;
+	results.textContent = 'Checking folders…';
+	try {
+		const { result } = await fetchAPI('/system/status/sab-import', apiKey);
+		if (!result.length) {
+			results.textContent = 'No enabled SABnzbd clients.';
+			return;
+		}
+		const list = document.createElement('ul');
+		for (const { title, status } of result) {
+			const item = document.createElement('li');
+			item.textContent = `${title}: ${messages[status] ?? messages.unverified}`;
+			list.appendChild(item);
+		}
+		results.replaceChildren(list);
+	} catch {
+		results.textContent = 'Could not run the SABnzbd folder check. Try again.';
+	} finally {
+		button.disabled = false;
+	}
+}
+
 // code run on load
 
 usingApiKey()
 .then(api_key => {
 	loadStatus(api_key);
 	loadAbout(api_key);
+
+	const sabCheck = document.querySelector('#sab-import-check');
+	sabCheck.onclick = () => checkSabImportFolders(api_key, sabCheck);
+	sabCheck.disabled = false;
 
 	StatEls.buttons.restart.onclick =
 		e => {

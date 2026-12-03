@@ -22,6 +22,7 @@ from backend.base.definitions import (BlocklistReason, BlocklistReasonID,
 from backend.base.files import folder_path
 from backend.base.helpers import hash_credential
 from backend.base.logging import LOGGER, get_log_file_contents
+from backend.features.completed_usenet import check_sab_import_paths
 from backend.features.download_queue import (DownloadHandler,
                                              delete_download_history,
                                              get_download_history)
@@ -286,6 +287,13 @@ def api_public():
 @auth
 def api_about():
     return return_api(get_about_data())
+
+
+@api.route('/system/status/sab-import', methods=['GET'])
+@error_handler
+@auth
+def api_sab_import_paths():
+    return return_api(check_sab_import_paths())
 
 
 @api.route('/system/status', methods=['GET', 'DELETE'])

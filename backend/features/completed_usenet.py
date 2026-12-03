@@ -1,11 +1,11 @@
 """Conservative import of a completed SABnzbd job."""
-from os import fsync, link
+from os import R_OK, X_OK, access, fsync, link, scandir
 from pathlib import Path, PurePosixPath
 from re import IGNORECASE, compile as compile_pattern
 from shutil import copyfileobj
 from stat import S_ISLNK, S_ISREG
 from tempfile import NamedTemporaryFile
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from zipfile import BadZipFile, ZipFile
 
 from backend.base.custom_exceptions import ClientNotWorking, CredentialInvalid
@@ -15,6 +15,8 @@ from backend.base.file_extraction import extract_filename_data
 from backend.base.helpers import extract_year_from_date
 from backend.features.post_processing import PostProcessingContext
 from backend.implementations.download_clients.SABnzbd import SABnzbdDownload
+from backend.implementations.external_client_manager import ExternalClients
+from backend.implementations.external_clients.usenet.SABnzbd import SABnzbd
 from backend.implementations.matching import match_title, match_year
 from backend.implementations.remote_mapping import RemoteMappings
 from backend.implementations.volumes import Volume
@@ -36,7 +38,7 @@ class CompletedImportBlocked(KapowarrException):
         return {'code': 409, 'error': type(self).__name__, 'result': {'message': self.message}}
 
 
-def _mapped_output(client_id: int, storage: str) -> Path:
+def _resolve_mapped_output(client_id: int, storage: str, *, allow_root: bool = False) -> Optional[Path]:
     remote = PurePosixPath(storage)
     if not remote.is_absolute() or '..' in remote.parts or '\\' in storage:
         raise CompletedImportBlocked('SABnzbd did not report a valid absolute completed path.')
@@ -47,14 +49,48 @@ def _mapped_output(client_id: int, storage: str) -> Path:
             relative = remote.relative_to(PurePosixPath(entry['remote_path']))
         except ValueError:
             continue
-        if not relative.parts:
+        if not relative.parts and not allow_root:
             break  # Never scan the entire shared download directory.
         root = Path(entry['local_path']).resolve(strict=True)
         local = root.joinpath(*relative.parts)
         if local.resolve(strict=True) != local:
             raise CompletedImportBlocked('The completed path must not traverse symlinks.')
         return local
-    raise CompletedImportBlocked('Add a Remote Path Mapping for this SABnzbd completed folder.')
+    return None
+
+
+def _mapped_output(client_id: int, storage: str) -> Path:
+    local = _resolve_mapped_output(client_id, storage)
+    if local is None:
+        raise CompletedImportBlocked('Add a Remote Path Mapping for this SABnzbd completed folder.')
+    return local
+
+
+def check_sab_import_paths() -> List[Dict[str, Any]]:
+    """Read-only, on-demand diagnostic; don't create or enumerate folders."""
+    results: List[Dict[str, Any]] = []
+    for client in ExternalClients.get_clients():
+        if not client['enabled'] or client['client_type'] != 'SABnzbd':
+            continue
+        try:
+            remote = SABnzbd.completed_folder(client['base_url'], client['api_token'], client['category'])
+        except (ClientNotWorking, CredentialInvalid):
+            status = 'unverified'
+        else:
+            try:
+                # Checking access to a mapped root is safe; scanning it to import is not.
+                local = _resolve_mapped_output(client['id'], str(remote), allow_root=True)
+                if local is None:
+                    status = 'mapping_missing'
+                elif not access(local, R_OK | X_OK):
+                    status = 'unreadable'
+                else:
+                    with scandir(local):
+                        status = 'reachable'
+            except (OSError, RuntimeError, CompletedImportBlocked):
+                status = 'unreadable'
+        results.append({'id': client['id'], 'title': client['title'], 'status': status})
+    return results
 
 
 def _single_archive(output: Path) -> Path:

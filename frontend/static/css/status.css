@@ -25,6 +25,11 @@ section:not(:first-of-type) h2 {
 	color: var(--text-color);
 }
 
+#sab-import-results {
+	margin-block: .5rem;
+	overflow-wrap: anywhere;
+}
+
 #status-table {
 	width: calc(100% - 2rem);
 	min-width: 30rem;

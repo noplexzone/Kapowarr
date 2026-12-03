@@ -49,5 +49,7 @@ When a remote download client and Kapowarr do not run on the same machine (becau
 
 When adding a remote mapping, choose the client it's for and then set the paths. The remote path is the path that the client reports (e.g. `/downloads`). The local path is the path that Kapowarr should actually look (e.g. `/home/media/downloads`).
 
+For SABnzbd, use **System → Status → SABnzbd Import Paths → Check folders** to check the configured completed folder. This is read-only and does not submit a download or test whether any particular job can be imported.
+
 !!! warning "Cross-OS remote mapping"
     Kapowarr currently does not support remote mappings between different operating systems. So for example, if a client is running on Windows and Kapowarr on Linux, then it currently doesn't support translating those. 

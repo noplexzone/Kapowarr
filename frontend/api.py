@@ -1367,6 +1367,14 @@ def api_delete_download(download_id: int):
         return return_api({})
 
 
+@api.route('/activity/queue/<int:download_id>/import', methods=['POST'])
+@error_handler
+@auth
+def api_import_completed_download(download_id: int):
+    DownloadHandler().import_completed(download_id)
+    return return_api({})
+
+
 @api.route('/activity/history', methods=['GET', 'DELETE'])
 @error_handler
 @auth
@@ -1582,7 +1590,7 @@ def api_external_clients():
                 'download_type', 'client_type',
                 'title', 'enabled',
                 'base_url',
-                'username', 'password', 'api_token'
+                'username', 'password', 'api_token', 'category'
             )
         }
 
@@ -1620,7 +1628,7 @@ def api_external_clients_test():
         k: data.get(k)
         for k in (
             'download_type', 'client_type', 'base_url',
-            'username', 'password', 'api_token'
+            'username', 'password', 'api_token', 'category'
         )
     }
 
@@ -1653,7 +1661,7 @@ def api_external_client(id: int):
                 'title', 'enabled', 'base_url',
                 'username', 'password', 'api_token'
             )
-        }
+        } | ({'category': data['category']} if 'category' in data else {})
         client.update_client(data)
         return return_api(client.get_client_data())
 

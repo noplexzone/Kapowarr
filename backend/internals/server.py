@@ -404,7 +404,8 @@ class AddedToQueueEvent(WebSocketEvent):
 class QueueStatusEvent(WebSocketEvent):
     "The status of a download has changed (progress, speed, state, etc.)"
 
-    def __init__(self, download: Download) -> None:
+    def __init__(self, download: Download, *, import_message: Union[str, None] = None,
+                 failure_message: Union[str, None] = None, warning_message: Union[str, None] = None) -> None:
         """Create the event.
 
         Args:
@@ -412,6 +413,9 @@ class QueueStatusEvent(WebSocketEvent):
                 should be shared.
         """
         self.download = download
+        self.import_message = import_message
+        self.failure_message = failure_message
+        self.warning_message = warning_message
         return
 
     def get_type(self) -> WebSocketEventType:
@@ -423,7 +427,10 @@ class QueueStatusEvent(WebSocketEvent):
             "status": self.download.state.value,
             "size": self.download.size,
             "speed": self.download.speed,
-            "progress": self.download.progress
+            "progress": self.download.progress,
+            "import_message": self.import_message,
+            "failure_message": self.failure_message,
+            "warning_message": self.warning_message
         }
 
 

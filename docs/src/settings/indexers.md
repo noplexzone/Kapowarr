@@ -1,5 +1,13 @@
 This settings page allows you to manage your download indexers. Aside from the standard options, there are options that are specific to certain types of indexers. These are listed below.
 
+## Prowlarr / Newznab
+
+In **Settings → Indexers → Usenet**, choose **Newznab**. Enter the per-indexer feed URL shown by Prowlarr (for example, `http://prowlarr:9696/16/api`), without any query parameters. Enter the Prowlarr API key in the separate **API Key** field and click **Test**. Choose a Usenet indexer that supports the Comics category (`7030`).
+
+If Prowlarr serves the NZB directly, no additional configuration is needed. If Prowlarr requires **Redirect** for a Usenet indexer, set `KAPOWARR_NEWZNAB_REDIRECT_HOSTS` in Kapowarr's environment to a comma-separated list of trusted upstream download hostnames (for example, `api.althub.co.za`). Use exact hostnames, not URLs or wildcards. With this setting Kapowarr follows at most one HTTPS redirect to an approved host on port 443, without forwarding Prowlarr credentials. Redirects are blocked by default. The connection test checks search only, so a passing test doesn't guarantee that a grab will work.
+
+Results appear in **Manual Search** for a volume or issue. A matching release with an NZB URL on the configured indexer's origin offers **Grab**; other releases remain **Search only**. Enable a SABnzbd client before grabbing. Run Manual Search again if the selection expires. Automatic Usenet grabs are not enabled.
+
 ## GetComics
 
 ### Avoid Large Downloads

@@ -1,0 +1,407 @@
+"""Exercise manual Usenet grab and import, with and without a process restart."""
+from contextlib import nullcontext
+from os import _exit, link
+from pathlib import Path
+from subprocess import run
+from sys import executable
+from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, sleep
+from unittest import TestCase
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from backend.base.helpers import Singleton
+from backend.features.download_queue import DownloadHandler
+from backend.implementations.download_clients.SABnzbd import SABnzbdDownload
+from backend.implementations.external_client_manager import ExternalClients
+from backend.implementations.indexer_client_manager import IndexerClients
+from backend.implementations.query_builder_manager import QueryBuilders
+from backend.internals.db import DBConnection, commit, get_db, setup_db
+from backend.internals.server import Server
+from backend.internals.settings import Settings
+from tests.Tbackend.implementations.newznab import FEED, newznab_fixture
+from tests.Tbackend.implementations.sabnzbd import UUID_JOB, sab_fixture
+
+INTERRUPTED_IMPORT = 73
+UNPACK_FAILURE = 'SABnzbd could not unpack the download. Check SABnzbd History for details.'
+
+
+def wait_for(predicate, timeout: float = 5) -> None:
+    deadline = monotonic() + timeout
+    while not predicate():
+        if monotonic() >= deadline:
+            raise AssertionError('Timed out waiting for the queue state')
+        sleep(.02)
+
+
+def publish_then_exit(staged: Path, destination: Path) -> None:
+    link(staged, destination)
+    _exit(INTERRUPTED_IMPORT)
+
+
+def import_after_restart(db_file: str, queue_id: str, job_id: str, mode: str) -> None:
+    """Run in a fresh interpreter against the database left by the grab."""
+    DBConnection.default_file = db_file
+    app = Server().app
+    with app.app_context():
+        setup_db()
+        auth = {'api_key': Settings().sv.api_key}
+        handler = DownloadHandler()
+        persisted, = get_db().execute('SELECT id, external_job_id, needs_import FROM download_queue').fetchall()
+        assert tuple(persisted) == (int(queue_id), job_id, mode == 'manual')
+    interrupt = nullcontext()
+    if mode == 'before-copy':
+        interrupt = patch('backend.features.completed_usenet._copy_into_library',
+                          side_effect=lambda *_: _exit(INTERRUPTED_IMPORT))
+    elif mode == 'after-publish':
+        interrupt = patch('backend.features.completed_usenet.link', side_effect=publish_then_exit)
+    try:
+        with interrupt:
+            loader = handler.load_downloads()
+            loader.join(5)
+            assert not loader.is_alive()
+            if mode != 'manual':
+                with app.test_client() as api:
+                    def queue():
+                        return api.get('/api/activity/queue', query_string=auth).json['result']
+
+                    if mode == 'expect-failure':
+                        failed, = queue()
+                        assert str(failed['id']) == queue_id and failed['status'] == 'failed'
+                        assert failed['failure_message'] == UNPACK_FAILURE
+                        history, = api.get('/api/activity/history', query_string=auth).json['result']
+                        assert history['success'] is False and history['issue_id'] == 1
+                        assert history['failure_message'] == UNPACK_FAILURE
+                        assert handler.queue[0].download_thread is None
+                        assert api.post(f'/api/activity/queue/{queue_id}/import', query_string=auth).status_code == 409
+                        assert api.delete(f'/api/activity/queue/{queue_id}', query_string=auth).status_code < 300
+                        assert queue() == []
+                    elif mode == 'expect-conflict':
+                        wait_for(lambda: [row['status'] for row in queue()] == ['needs import'])
+                        blocked, = queue()
+                        assert str(blocked['id']) == queue_id
+                        assert 'Nothing was overwritten' in blocked['import_message']
+                    else:
+                        wait_for(lambda: queue() == [])
+                        assert mode == 'automatic', 'Expected the injected process exit'
+                return
+        restored, = handler.queue
+        assert isinstance(restored, SABnzbdDownload)
+        assert str(restored.id) == queue_id and restored.external_id == job_id
+        with app.test_client() as api:
+            pending = api.get('/api/activity/queue', query_string=auth)
+            assert [item['status'] for item in pending.json['result']] == ['needs import']
+            assert 'Remote Path Mapping' in pending.json['result'][0]['import_message']
+            imported = api.post(f'/api/activity/queue/{queue_id}/import', query_string=auth)
+            assert imported.status_code == 200, imported.json
+            assert api.get('/api/activity/queue', query_string=auth).json['result'] == []
+    finally:
+        handler.stop_handle()
+
+
+class UsenetFlowTest(TestCase):
+    def test_completed_job_imports_automatically_without_sab_cleanup(self):
+        self._check_grab_and_import(restart=False, automatic=True)
+
+    def test_manual_grab_tracks_uuid_and_imports_from_category_job_folder(self):
+        self._check_grab_and_import(restart=False)
+
+    def test_completed_sab_job_survives_process_restart_without_resubmission(self):
+        self._check_grab_and_import(restart=True)
+
+    def test_active_sab_job_resumes_and_auto_imports_after_process_restart(self):
+        self._check_grab_and_import(restart=True, automatic=True)
+
+    def test_automatic_import_resumes_after_abrupt_exit_before_copy(self):
+        self._check_grab_and_import(restart=True, automatic=True, interrupt='before-copy')
+
+    def test_exit_after_publish_preserves_archive_and_reports_conflict(self):
+        self._check_grab_and_import(restart=True, automatic=True, interrupt='after-publish')
+
+    def test_sab_outage_and_missing_job_are_distinct_from_terminal_failure(self):
+        self._check_grab_and_import(restart=True, failure=True)
+
+    def test_sab_unpack_write_warning_stays_pollable_and_can_complete(self):
+        self._check_grab_and_import(restart=False, automatic=True, warning=True)
+
+    def test_auto_import_recovers_if_sab_recheck_is_unavailable(self):
+        self._check_grab_and_import(restart=False, automatic=True, recheck_outage=True)
+
+    def _check_grab_and_import(self, *, restart: bool, automatic: bool = False, interrupt: str = '',
+                               failure: bool = False, warning: bool = False, recheck_outage: bool = False):
+        restart_while_active = restart and automatic
+        published = interrupt == 'after-publish'
+        published_snapshot = None
+        filename = 'Alpha #1 (2020).cbz'
+        feed_body = FEED.replace(b'https://indexer.invalid/?apikey=fixture-key',
+                                 b'/download?apikey=fixture-key')
+        queue = (200, {'queue': {'slots': []}})
+        history = (200, {'history': {'slots': [{
+            'nzo_id': UUID_JOB, 'status': 'Completed', 'category': 'comics',
+            'storage': '/sab/complete/comics/job'
+        }]}})
+        accepted = (200, {'status': True, 'nzo_ids': [UUID_JOB]})
+        may_complete = Event()
+        may_recover = Event()
+        import_started, may_import = Event(), Event()
+        verify_import_state = automatic and not restart
+
+        def sab_responses():
+            yield accepted
+            if failure:
+                yield (503, {})
+                assert may_complete.wait(5)
+                yield queue
+                yield (200, {'history': {'slots': []}})
+                assert may_recover.wait(5)
+                yield queue
+                yield (200, {'history': {'slots': [{
+                    'nzo_id': UUID_JOB, 'status': 'Failed',
+                    'fail_message': 'Unpacking failed: https://fixture.invalid/?apikey=not-for-activity'
+                }]}})
+                return
+            if restart_while_active:
+                yield (200, {'queue': {'slots': [{
+                    'nzo_id': UUID_JOB, 'status': 'Downloading', 'percentage': '30', 'mb': '2'
+                }]}})
+            if warning:
+                yield queue
+                yield (200, {'history': {'slots': [{
+                    'nzo_id': UUID_JOB, 'status': 'Failed',
+                    'fail_message': 'Unpacking failed, write error or disk is full?'
+                }]}})
+                assert may_recover.wait(5)
+            yield queue
+            # Let the test capture the handler before the completion can remove it.
+            assert may_complete.wait(5)
+            yield history
+            if recheck_outage:
+                yield (503, {})  # Completion was seen; the pre-copy recheck fails.
+                assert may_recover.wait(5)
+                yield queue
+                yield history
+            if verify_import_state:
+                yield queue
+                import_started.set()
+                assert may_import.wait(5)
+                yield history
+                return
+            yield from [queue, history] * (3 if interrupt or not automatic else 1)
+
+        with TemporaryDirectory() as temp, patch.object(Singleton, '_instances', {}), \
+                patch.object(DownloadHandler, 'queue', []), \
+                patch.object(ExternalClients, 'instances', {}), \
+                patch.object(DBConnection, 'default_file', str(Path(temp) / 'test.db')), \
+                (patch('backend.features.download_queue.Constants.EXTERNAL_CLIENT_UPDATE_INTERVAL', .05)
+                 if failure or warning or recheck_outage else nullcontext()), \
+                newznab_fixture(feed_body) as (feed, indexer_calls), \
+                sab_fixture(sab_responses()) as (sab, sab_calls):
+            base = Path(temp).resolve()
+            volume = base / 'library' / 'Alpha'
+            volume.mkdir(parents=True)
+            source = base / 'completed' / 'comics' / 'job' / filename
+            source.parent.mkdir(parents=True)
+            downloads = base / 'downloads'
+            downloads.mkdir()
+            with ZipFile(source, 'w') as comic:
+                comic.writestr('001.png', b'fixture page')
+            # Model SAB's completed output after unpacking but retaining the RAR parts.
+            for number in (1, 2):
+                (source.parent / f'packed.part{number:02d}.rar').write_bytes(bytes([number]))
+            originals = {p.name: p.read_bytes() for p in source.parent.iterdir()}
+            app = Server().app
+            with app.app_context():
+                setup_db()
+                IndexerClients.trigger_client_registration()
+                QueryBuilders.trigger_builder_registration()
+                Settings().update({'download_folder': str(downloads)})
+                auth = {'api_key': Settings().sv.api_key}
+                db = get_db()
+                db.execute('UPDATE indexer_clients SET enabled=0')
+                db.execute("""INSERT INTO indexer_clients
+                    (id, download_type, client_type, enabled, title, url, api_token)
+                    VALUES (4, 3, 'Newznab', 1, 'Fixture', ?, 'fixture-key')""", (feed,))
+                db.execute("""INSERT INTO external_download_clients
+                    (id, download_type, client_type, enabled, title, base_url, api_token, category)
+                    VALUES (4, 3, 'SABnzbd', 1, 'Fixture', ?, 'fixture-key', 'comics')""", (sab,))
+                db.execute('INSERT INTO root_folders VALUES (1, ?)', (str(volume.parent),))
+                db.execute("""INSERT INTO volumes (id, comicvine_id, title, root_folder, folder, year)
+                    VALUES (1, 101, 'Alpha', 1, ?, 2020)""", (str(volume),))
+                db.execute("""INSERT INTO issues
+                    (id, volume_id, comicvine_id, issue_number, calculated_issue_number, date)
+                    VALUES (1, 1, 201, '1', 1, '2020-01-01')""")
+                commit()
+            handler = DownloadHandler()
+            try:
+                with app.test_client() as api:
+                    mapping_data = {
+                        'external_download_client_id': 4, 'remote_path': '/sab/complete/comics',
+                        'local_path': str(base / 'completed' / 'comics')
+                    }
+                    if automatic:
+                        mapping = api.post('/api/remotemapping', query_string=auth, json=mapping_data)
+                        self.assertLess(mapping.status_code, 300, mapping.json)
+                    search = api.get('/api/issues/1/manualsearch', query_string=auth)
+                    self.assertEqual(search.status_code, 200)
+                    release, = search.json['result']
+                    self.assertTrue(release['match'])
+                    self.assertFalse(release['search_only'])
+                    self.assertNotIn('fixture-key', str(release))
+                    selection = {key: release[key] for key in ('link', 'indexer_id')}
+                    selection['force_match'] = False
+                    grab = api.post('/api/issues/1/download', query_string=auth, json=selection)
+                    self.assertEqual(grab.status_code, 201, grab.json)
+                    download, = handler.queue
+                    assert isinstance(download, SABnzbdDownload)
+                    self.assertEqual(download.external_id, UUID_JOB)
+                    worker = download.download_thread
+                    assert worker is not None
+                    if restart_while_active:
+                        wait_for(lambda: download.state.value == 'downloading')
+                        active, = api.get('/api/activity/queue', query_string=auth).json['result']
+                        self.assertEqual((active['id'], active['status']), (download.id, 'downloading'))
+                        handler.stop_handle()
+                        self.assertFalse(worker.is_alive())
+                        self.assertFalse((volume / filename).exists())
+                        self.assertEqual([params['mode'] for method, _, params in sab_calls if method == 'GET'], [['queue']])
+                    if failure:
+                        wait_for(lambda: download.state.value == 'status unavailable')
+                        self.assertEqual(api.get('/api/activity/history', query_string=auth).json['result'], [])
+                        may_complete.set()
+                        wait_for(lambda: download.state.value == 'not found in sabnzbd')
+                        missing, = api.get('/api/activity/queue', query_string=auth).json['result']
+                        self.assertEqual(missing['id'], download.id)
+                        self.assertIsNone(missing['failure_message'])
+                        self.assertEqual(api.get('/api/activity/history', query_string=auth).json['result'], [])
+                        may_recover.set()
+                    if warning:
+                        wait_for(lambda: download.state.value == 'warning')
+                        flagged, = api.get('/api/activity/queue', query_string=auth).json['result']
+                        self.assertIn('free space', flagged['warning_message'])
+                        self.assertIsNone(flagged['failure_message'])
+                        self.assertEqual(api.get('/api/activity/history', query_string=auth).json['result'], [])
+                        self.assertEqual(api.post(f'/api/activity/queue/{download.id}/import',
+                                                  query_string=auth).status_code, 409)
+                        may_recover.set()
+                    may_complete.set()
+                    if recheck_outage:
+                        wait_for(lambda: download.state.value == 'status unavailable')
+                        with app.app_context():
+                            pending, = get_db().execute('SELECT needs_import, import_message FROM download_queue').fetchall()
+                            self.assertEqual(tuple(pending), (False, None))
+                        self.assertEqual(api.get('/api/activity/history', query_string=auth).json['result'], [])
+                        self.assertEqual(list(volume.iterdir()), [])
+                        may_recover.set()
+                    if verify_import_state:
+                        self.assertTrue(import_started.wait(5))
+                        with app.app_context():
+                            row, = get_db().execute('SELECT needs_import, import_message FROM download_queue').fetchall()
+                            self.assertEqual(tuple(row), (False, None))
+                        importing, = api.get('/api/activity/queue', query_string=auth).json['result']
+                        self.assertEqual(importing['status'], 'importing')
+                        may_import.set()
+                    if not restart_while_active:
+                        worker.join(5)
+                        self.assertFalse(worker.is_alive())
+                    if failure:
+                        failed, = api.get('/api/activity/queue', query_string=auth).json['result']
+                        self.assertEqual((failed['id'], failed['status'], failed['failure_message']),
+                                         (download.id, 'failed', UNPACK_FAILURE))
+                    elif automatic:
+                        if not restart_while_active:
+                            self.assertEqual(api.get('/api/activity/queue', query_string=auth).json['result'], [])
+                    else:
+                        pending = api.get('/api/activity/queue', query_string=auth).json['result']
+                        with app.app_context():
+                            row = get_db().execute('SELECT external_job_id, needs_import, import_message FROM download_queue').fetchone()
+                            self.assertEqual(tuple(row)[:2], (UUID_JOB, 1))
+                            self.assertIn('Remote Path Mapping', row['import_message'])
+                        self.assertEqual([item['status'] for item in pending], ['needs import'])
+                        self.assertIn('Remote Path Mapping', pending[0]['import_message'])
+                        duplicate = api.post('/api/issues/1/download', query_string=auth, json=selection)
+                        self.assertEqual(duplicate.json['result'], [])
+                        route = f'/api/activity/queue/{download.id}/import'
+                        blocked = api.post(route, query_string=auth)
+                        self.assertEqual(blocked.status_code, 409, blocked.json)
+                        self.assertIn('Remote Path Mapping', blocked.json['result']['message'])
+                        self.assertFalse((volume / filename).exists())
+                        mapping = api.post('/api/remotemapping', query_string=auth, json=mapping_data)
+                        self.assertLess(mapping.status_code, 300, mapping.json)
+                    if not failure and not automatic and not restart:
+                        imported = api.post(f'/api/activity/queue/{download.id}/import', query_string=auth)
+                        self.assertEqual(imported.status_code, 200, imported.json)
+                        self.assertEqual(api.get('/api/activity/queue', query_string=auth).json['result'], [])
+                if restart:
+                    handler.stop_handle()
+                    child = [
+                        executable, '-c',
+                        'from tests.Tbackend.implementations.usenet_flow import import_after_restart; '
+                        'import sys; import_after_restart(*sys.argv[1:])',
+                        DBConnection.default_file, str(download.id), UUID_JOB,
+                    ]
+                    if interrupt:
+                        stopped = run([*child, interrupt], capture_output=True, text=True, timeout=15)
+                        self.assertEqual(stopped.returncode, INTERRUPTED_IMPORT, stopped.stderr)
+                        if published:
+                            destination = volume / filename
+                            self.assertEqual(destination.read_bytes(), originals[filename])
+                            staged, = volume.glob('.kapowarr-import-*')
+                            self.assertTrue(staged.samefile(destination))
+                            published_snapshot = (destination.stat().st_ino, staged.name)
+                        else:
+                            self.assertEqual(list(volume.iterdir()), [])
+                        with app.app_context():
+                            db = get_db()
+                            row, = db.execute('SELECT id, external_job_id, needs_import, import_message FROM download_queue').fetchall()
+                            self.assertEqual(tuple(row), (download.id, UUID_JOB, False, None))
+                            self.assertIsNone(db.execute('SELECT 1 FROM download_history').fetchone())
+                    recovery_mode = ('expect-failure' if failure else 'expect-conflict' if published
+                                     else 'automatic' if automatic else 'manual')
+                    restored = run([*child, recovery_mode],
+                                   capture_output=True, text=True, timeout=15)
+                    self.assertEqual(restored.returncode, 0, restored.stderr)
+                    if restart_while_active:
+                        self.assertEqual([params['mode'] for method, _, params in sab_calls if method == 'GET'],
+                                         [['queue']] + [['queue'], ['history']] * (4 if interrupt else 2))
+                self.assertEqual({p.name: p.read_bytes() for p in source.parent.iterdir()}, originals)
+                self.assertEqual([path for path, _ in indexer_calls].count('/download'), 1)
+                writes = [params for method, _, params in sab_calls if method == 'POST']
+                self.assertEqual(len(writes), 1)
+                self.assertEqual((writes[0]['mode'], writes[0]['cat']), (['addfile'], ['comics']))
+                self.assertTrue(all(params['nzo_ids'] == [UUID_JOB] for method, _, params in sab_calls if method == 'GET'))
+                with app.app_context():
+                    db = get_db()
+                    if failure:
+                        row, = db.execute('SELECT issue_id, success, failure_message FROM download_history').fetchall()
+                        self.assertEqual(tuple(row), (1, False, UNPACK_FAILURE))
+                        self.assertIsNone(db.execute('SELECT 1 FROM download_queue').fetchone())
+                        self.assertIsNone(db.execute('SELECT 1 FROM issues_files').fetchone())
+                        self.assertEqual([params['mode'] for method, _, params in sab_calls if method == 'GET'],
+                                         [['queue'], ['queue'], ['history'], ['queue'], ['history']])
+                    elif published:
+                        row, = db.execute('SELECT id, external_job_id, needs_import, import_message FROM download_queue').fetchall()
+                        self.assertEqual(tuple(row)[:3], (download.id, UUID_JOB, True))
+                        self.assertIn('Nothing was overwritten', row['import_message'])
+                        self.assertIsNone(db.execute('SELECT 1 FROM download_history').fetchone())
+                        self.assertIsNone(db.execute('SELECT 1 FROM issues_files').fetchone())
+                    else:
+                        self.assertEqual(tuple(db.execute('SELECT issue_id, success FROM download_history').fetchone()), (1, True))
+                        self.assertEqual(tuple(db.execute('SELECT issue_id, filepath FROM issues_files JOIN files ON file_id=id').fetchone()), (1, str(volume / filename)))
+                        self.assertIsNone(db.execute('SELECT 1 FROM download_queue').fetchone())
+                if failure:
+                    self.assertEqual(list(volume.iterdir()), [])
+                elif published:
+                    assert published_snapshot is not None
+                    published_inode, staged_name = published_snapshot
+                    self.assertEqual((volume / filename).stat().st_ino, published_inode)
+                    self.assertEqual(sorted(p.name for p in volume.iterdir()), sorted((filename, staged_name)))
+                    self.assertEqual((volume / filename).read_bytes(), originals[filename])
+                else:
+                    self.assertEqual({p.name: p.read_bytes() for p in volume.iterdir()},
+                                     {filename: originals[filename]})
+            finally:
+                may_recover.set()
+                may_complete.set()
+                may_import.set()
+                handler.stop_handle()

@@ -95,7 +95,9 @@ LOGGING_CONFIG = {
         }
     },
     "loggers": {
-        Constants.LOGGER_NAME: {}
+        Constants.LOGGER_NAME: {},
+        # HTTP debug traces include signed indexer URLs and SAB API query keys.
+        "urllib3.connectionpool": {"level": "WARNING"}
     },
     "root": {
         "level": "INFO",

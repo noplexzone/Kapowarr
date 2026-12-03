@@ -10,7 +10,7 @@
 
 {% block pre_build_rows %}
 <tr class="queue-entry">
-	<td class="status-column"></td>
+	<td class="status-column"><span class="queue-status"></span><small class="import-message" aria-live="polite"></small></td>
 	<td>
 		<a href="" target="_blank"></a>
 	</td>
@@ -21,6 +21,7 @@
 	<td class="number-column"></td>
 	<td class="number-column"></td>
 	<td class="option-column">
+		<button type="button" class="import-dl" hidden>Import</button>
         <button title="Move download up" class="move-up-dl">
 			<img src="{{ url_for('static', filename='img/arrow_up.svg') }}">
         </button>

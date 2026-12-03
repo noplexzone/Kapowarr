@@ -1312,3 +1312,43 @@ def _migrate_remove_search_all_task() -> None:
     )
 
     return
+
+
+@DatabaseMigrationHandler.register_handler(51)
+def _migrate_indexer_api_token() -> None:
+    cursor = get_db()
+    columns = cursor.execute("PRAGMA table_info(indexer_clients);").fetchall()
+    if not any(column[1] == 'api_token' for column in columns):
+        cursor.execute("ALTER TABLE indexer_clients ADD COLUMN api_token TEXT;")
+
+
+@DatabaseMigrationHandler.register_handler(52)
+def _migrate_sab_queue_tracking() -> None:
+    cursor = get_db()
+    columns = {row[1] for row in cursor.execute('PRAGMA table_info(download_queue);').fetchall()}
+    if 'external_job_id' not in columns:
+        cursor.execute('ALTER TABLE download_queue ADD COLUMN external_job_id TEXT;')
+    if 'needs_import' not in columns:
+        cursor.execute('ALTER TABLE download_queue ADD COLUMN needs_import BOOL NOT NULL DEFAULT 0;')
+
+
+@DatabaseMigrationHandler.register_handler(53)
+def _migrate_sab_category() -> None:
+    cursor = get_db()
+    if not any(row[1] == 'category' for row in cursor.execute('PRAGMA table_info(external_download_clients);')):
+        cursor.execute('ALTER TABLE external_download_clients ADD COLUMN category TEXT;')
+
+
+@DatabaseMigrationHandler.register_handler(54)
+def _migrate_sab_import_message() -> None:
+    cursor = get_db()
+    if not any(row[1] == 'import_message' for row in cursor.execute('PRAGMA table_info(download_queue);')):
+        cursor.execute('ALTER TABLE download_queue ADD COLUMN import_message TEXT;')
+
+
+@DatabaseMigrationHandler.register_handler(55)
+def _migrate_sab_failure_message() -> None:
+    cursor = get_db()
+    for table in ('download_queue', 'download_history'):
+        if not any(row[1] == 'failure_message' for row in cursor.execute(f'PRAGMA table_info({table});')):
+            cursor.execute(f'ALTER TABLE {table} ADD COLUMN failure_message TEXT;')

@@ -489,6 +489,7 @@ class BrokenClientReason(BaseEnum):
     Access denied not because credentials are invalid but because,
     e.g., Mega failed to log in anonymously or a webpage is blocked by CF
     """
+    CATEGORY_NOT_FOUND = "category_not_found"
 
 
 class EnqueuingDownloadFailureReason(BaseEnum):
@@ -510,6 +511,7 @@ class DownloadType(BaseEnum):
 
     DDL = 1
     TORRENT = 2
+    USENET = 3
 
 
 class IndexerClientField(BaseEnum):
@@ -518,6 +520,7 @@ class IndexerClientField(BaseEnum):
     TITLE = "title"
     ENABLED = "enabled"
     URL = "url"
+    API_TOKEN = "api_token"
 
     # GC
     GC_SERVICE_PREFERENCE = "gc_service_preference"
@@ -553,6 +556,7 @@ class ExternalClientField(BaseEnum):
     USERNAME = "username"
     PASSWORD = "password"
     API_TOKEN = "api_token"
+    CATEGORY = "category"
 
 
 class GCDownloadService(BaseEnum):
@@ -602,6 +606,9 @@ class DownloadService(BaseEnum):
     "A torrent magnet link directly on the webpage"
 
 
+    USENET = "Usenet"
+
+
 class DownloadClientIdentifier(BaseEnum):
     "The database identifiers for the download clients"
 
@@ -613,6 +620,7 @@ class DownloadClientIdentifier(BaseEnum):
     PIXELDRAIN = "pd"
     PIXELDRAIN_FOLDER = "pd_folder"
     TORRENT = "torrent"
+    SABNZBD = "sabnzbd"
     WETRANSFER = "wt"
 
 
@@ -622,6 +630,10 @@ class DownloadState(BaseEnum):
     DOWNLOADING_STATE = "downloading"
     SEEDING_STATE = "seeding"
     IMPORTING_STATE = "importing"
+    NEEDS_IMPORT_STATE = "needs import"
+    UNAVAILABLE_STATE = "status unavailable"
+    SABNZBD_NOT_FOUND_STATE = "not found in sabnzbd"
+    WARNING_STATE = "warning"
 
     FAILED_STATE = "failed"
     "Download was unsuccessful"
@@ -692,6 +704,7 @@ class IndexerClientData(TypedDict):
     url: str
     gc_service_preference: Union['CommaList', None]
     gc_avoid_large_downloads: Union[bool, None]
+    api_token: Union[str, None]
 
 
 class SearchQuery(TypedDict):
@@ -700,7 +713,13 @@ class SearchQuery(TypedDict):
     total_available_variations: int
 
 
-class SearchResultData(FilenameData):
+class _SearchResultOptions(TypedDict, total=False):
+    search_only: bool
+    usenet: bool
+    _nzb_url: str
+
+
+class SearchResultData(FilenameData, _SearchResultOptions):
     link: str
     display_title: str
     size: int
@@ -771,6 +790,7 @@ class ExternalDownloadClientData(TypedDict):
     username: Union[str, None]
     password: Union[str, None]
     api_token: Union[str, None]
+    category: Union[str, None]
 
 
 class ClientTestResult(TypedDict):

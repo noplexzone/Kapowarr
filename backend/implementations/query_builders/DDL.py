@@ -73,3 +73,8 @@ class DDLQueryBuilder(QueryBuilder):
             "page": self.page,
             "total_available_variations": len(queries)
         }
+
+
+@QueryBuilders.register_builder(DownloadType.USENET)
+class UsenetQueryBuilder(DDLQueryBuilder):
+    """Reuse the comic title and issue queries for Newznab text searches."""

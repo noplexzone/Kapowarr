@@ -55,6 +55,11 @@ def _validate_indexer_data(
                 raise InvalidKeyValue(key.value, value)
             filtered_data[key.value] = normalise_base_url(value)
 
+        elif key == ICF.API_TOKEN:
+            if not isinstance(value, str) or not value.strip():
+                raise CredentialInvalid()
+            filtered_data[key.value] = value.strip()
+
         elif key == ICF.ENABLED:
             if not isinstance(value, bool):
                 raise InvalidKeyValue(key.value, value)
@@ -118,7 +123,7 @@ class BaseIndexerClient(IndexerClient):
         data = get_db().execute("""
             SELECT
                 enabled,
-                title, url,
+                title, url, api_token,
                 gc_service_preference, gc_avoid_large_downloads
             FROM indexer_clients
             WHERE id = ?
@@ -129,6 +134,7 @@ class BaseIndexerClient(IndexerClient):
         self._enabled: bool = data['enabled']
         self._title: str = data['title']
         self._url: str = data['url']
+        self._api_token: Union[str, None] = data['api_token']
 
         if (
             data["gc_service_preference"] is not None
@@ -152,16 +158,19 @@ class BaseIndexerClient(IndexerClient):
             'required_tokens': [rt.value for rt in self.required_tokens],
             'title': self._title,
             'url': self._url,
+            'api_token': self._api_token,
             'gc_service_preference': self._gc_service_preference,
             'gc_avoid_large_downloads': self._gc_avoid_large_downloads
         }
 
     def update_indexer(self, data: Mapping[str, Any]) -> None:
-        LOGGER.info(f"Updating indexer {self._id}: {data}")
+        LOGGER.info("Updating indexer %d", self._id)
         filtered_data = _validate_indexer_data(data, self.required_tokens)
 
         # Raises exception on fail
         self.test(**filtered_data)
+        for field in (ICF.API_TOKEN, ICF.GC_SERVICE_PREFERENCE, ICF.GC_AVOID_LARGE_DOWNLOADS):
+            filtered_data.setdefault(field.value, None)
 
         get_db().execute("""
             UPDATE indexer_clients
@@ -169,6 +178,7 @@ class BaseIndexerClient(IndexerClient):
                 enabled = :enabled,
                 title = :title,
                 url = :url,
+                api_token = :api_token,
                 gc_service_preference = :gc_service_preference,
                 gc_avoid_large_downloads = :gc_avoid_large_downloads
             WHERE id = :id;
@@ -181,9 +191,10 @@ class BaseIndexerClient(IndexerClient):
         self._enabled = filtered_data[ICF.ENABLED.value]
         self._title = filtered_data[ICF.TITLE.value]
         self._url = filtered_data[ICF.URL.value]
+        self._api_token = filtered_data['api_token']
         if (
-            "gc_service_preference" in self.required_tokens
-            and "gc_avoid_large_downloads" in self.required_tokens
+            ICF.GC_SERVICE_PREFERENCE in self.required_tokens
+            and ICF.GC_AVOID_LARGE_DOWNLOADS in self.required_tokens
         ):
             self._gc_service_preference = CommaList(
                 filtered_data["gc_service_preference"]
@@ -327,13 +338,12 @@ class IndexerClients:
         except KeyError:
             raise InvalidKeyValue('client_type', client_type)
 
-        filtered_data = _validate_indexer_data(
-            {'url': url, **extra_fields},
-            ClientClass.required_tokens,
-            enforce_existence=False
-        )
-
         try:
+            filtered_data = _validate_indexer_data(
+                {'url': url, **extra_fields},
+                ClientClass.required_tokens,
+                enforce_existence=False
+            )
             ClientClass.test(**filtered_data)
 
         except ClientNotWorking as e:
@@ -422,9 +432,7 @@ class IndexerClients:
             'url': url,
             **extra_fields
         }
-        LOGGER.info(
-            f"Adding indexer: {download_type=}, {client_type=}, {data=}"
-        )
+        LOGGER.info("Adding indexer: %s / %s", download_type, client_type)
         filtered_data = _validate_indexer_data(
             data,
             ClientClass.required_tokens
@@ -450,12 +458,12 @@ class IndexerClients:
             INSERT INTO indexer_clients(
                 enabled,
                 download_type, client_type,
-                title, url,
+                title, url, api_token,
                 gc_service_preference, gc_avoid_large_downloads
             ) VALUES (
                 :enabled,
                 :download_type, :client_type,
-                :title, :url,
+                :title, :url, :api_token,
                 :gc_service_preference, :gc_avoid_large_downloads
             );
             """,
@@ -495,16 +503,15 @@ class IndexerClients:
         Returns:
             List[IndexerClient]: The list of all indexer clients.
         """
-        cursor = get_db()
-        cursor.execute("""
+        clients = get_db().execute("""
             SELECT download_type, client_type, id
             FROM indexer_clients
             ORDER BY title, id;
-        """)
+        """).fetchall()
 
         return [
             cls.clients[DownloadType(client[0])][client[1]](client[2])
-            for client in cursor
+            for client in clients
         ]
 
     @classmethod

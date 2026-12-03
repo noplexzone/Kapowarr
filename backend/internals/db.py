@@ -470,6 +470,7 @@ CREATE TABLE IF NOT EXISTS indexer_clients(
     title VARCHAR(255) NOT NULL,
     url TEXT NOT NULL,
 
+    api_token TEXT,
     gc_service_preference TEXT,
     gc_avoid_large_downloads BOOL
 );
@@ -482,13 +483,18 @@ CREATE TABLE IF NOT EXISTS external_download_clients(
     base_url TEXT NOT NULL,
     username VARCHAR(255),
     password VARCHAR(255),
-    api_token VARCHAR(255)
+    api_token VARCHAR(255),
+    category TEXT
 );
 CREATE TABLE IF NOT EXISTS download_queue(
     id INTEGER PRIMARY KEY,
     volume_id INTEGER NOT NULL,
     client_type VARCHAR(255) NOT NULL,
     external_client_id INTEGER,
+    external_job_id TEXT,
+    needs_import BOOL NOT NULL DEFAULT 0,
+    import_message TEXT,
+    failure_message TEXT,
 
     download_link TEXT NOT NULL,
     covered_issues VARCHAR(255),
@@ -516,6 +522,7 @@ CREATE TABLE IF NOT EXISTS download_history(
     source VARCHAR(25),
     downloaded_at INTEGER NOT NULL CHECK (downloaded_at > 0),
     success BOOL,
+    failure_message TEXT,
 
     FOREIGN KEY (volume_id) REFERENCES volumes(id)
         ON DELETE SET NULL,

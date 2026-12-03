@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from os.path import basename, exists, isfile, join, splitext
 from time import time
-from typing import TYPE_CHECKING, Dict
+from typing import TYPE_CHECKING, Dict, Optional
 
 from backend.base.definitions import (BlocklistReason,
                                       DownloadState, FileConstants)
@@ -41,7 +41,7 @@ class PostProcessingContext:
         ).connection.commit()
         return
 
-    def add_to_history(self) -> None:
+    def add_to_history(self, issue_id: Optional[int] = None, *, failure_message: Optional[str] = None) -> None:
         "Add the download to history in the database"
         get_db().execute(
             """
@@ -49,12 +49,12 @@ class PostProcessingContext:
                 web_link, web_title, web_sub_title,
                 file_title,
                 volume_id, issue_id,
-                source, downloaded_at, success
+                source, downloaded_at, success, failure_message
             ) VALUES (
                 :web_link, :web_title, :web_sub_title,
                 :file_title,
                 :volume_id, :issue_id,
-                :source, :downloaded_at, :success
+                :source, :downloaded_at, :success, :failure_message
             );
             """,
             {
@@ -63,10 +63,11 @@ class PostProcessingContext:
                 'web_sub_title': self.download.web_sub_title,
                 'file_title': self.download.title,
                 'volume_id': self.download.volume_id,
-                'issue_id': self.download.issue_id,
+                'issue_id': self.download.issue_id if issue_id is None else issue_id,
                 'source': self.download.source_name,
                 'downloaded_at': round(time()),
-                'success': self.download.state != DownloadState.FAILED_STATE
+                'success': self.download.state != DownloadState.FAILED_STATE,
+                'failure_message': failure_message
             }
         )
         return

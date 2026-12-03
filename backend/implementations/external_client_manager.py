@@ -31,6 +31,14 @@ filename_magnet_link = compile(r'(?<=&dn=).*?(?=&)', IGNORECASE)
 
 # region Base External Client
 class BaseExternalClient(ExternalDownloadClient):
+    @classmethod
+    def _category_options(cls, value: Any) -> Dict[str, Any]:
+        if ECF.CATEGORY not in cls.required_tokens:
+            return {}
+        if value is not None and not isinstance(value, str):
+            raise InvalidKeyValue('category', value)
+        return {'category': (value or '').strip() or None}
+
     @property
     def id(self) -> int:
         return self._id
@@ -67,7 +75,7 @@ class BaseExternalClient(ExternalDownloadClient):
                 download_type, client_type,
                 title, base_url,
                 username, password,
-                api_token
+                api_token, category
             FROM external_download_clients
             WHERE id = ?
             LIMIT 1;
@@ -80,6 +88,7 @@ class BaseExternalClient(ExternalDownloadClient):
         self._username = data['username']
         self._password = data['password']
         self._api_token = data['api_token']
+        self._category = data['category']
         return
 
     def get_client_data(self) -> ExternalDownloadClientData:
@@ -93,7 +102,8 @@ class BaseExternalClient(ExternalDownloadClient):
             'base_url': self._base_url,
             'username': self._username,
             'password': self._password,
-            'api_token': self._api_token
+            'api_token': self._api_token,
+            'category': self._category
         }
 
     def update_client(self, data: Mapping[str, Any]) -> None:
@@ -106,6 +116,8 @@ class BaseExternalClient(ExternalDownloadClient):
 
         filtered_data: Dict[str, Any] = {}
         for key in ECF._member_map_.values():
+            if key == ECF.CATEGORY:
+                continue
             if key in self.required_tokens and key.value not in data:
                 raise KeyNotFound(key.value)
 
@@ -143,12 +155,14 @@ class BaseExternalClient(ExternalDownloadClient):
                 filtered_data[ECF.PASSWORD.value]
             )
 
+        category_options = self._category_options(data.get('category', self._category))
         # Raises exception on fail
         self.test(
             filtered_data[ECF.BASE_URL.value],
             filtered_data[ECF.USERNAME.value],
             filtered_data[ECF.PASSWORD.value],
-            filtered_data[ECF.API_TOKEN.value]
+            filtered_data[ECF.API_TOKEN.value],
+            **category_options
         )
 
         cursor.execute("""
@@ -159,11 +173,13 @@ class BaseExternalClient(ExternalDownloadClient):
                 base_url = :base_url,
                 username = :username,
                 password = :password,
-                api_token = :api_token
+                api_token = :api_token,
+                category = :category
             WHERE id = :id;
             """,
             {
                 **filtered_data,
+                'category': category_options.get('category'),
                 "id": self._id
             }
         )
@@ -173,6 +189,7 @@ class BaseExternalClient(ExternalDownloadClient):
         self._username = filtered_data[ECF.USERNAME.value]
         self._password = filtered_data[ECF.PASSWORD.value]
         self._api_token = filtered_data[ECF.API_TOKEN.value]
+        self._category = category_options.get('category')
 
         return
 
@@ -290,7 +307,8 @@ class ExternalClients:
         base_url: str,
         username: Union[str, None],
         password: Union[str, None],
-        api_token: Union[str, None]
+        api_token: Union[str, None],
+        category: Union[str, None] = None
     ) -> ClientTestResult:
         """Test whether an external client is supported, working and available.
 
@@ -326,11 +344,13 @@ class ExternalClients:
             raise InvalidKeyValue('download_type', download_type)
 
         try:
-            type_clients[client_type].test(
+            client_class = type_clients[client_type]
+            client_class.test(
                 normalise_base_url(base_url),
                 username,
                 password,
-                api_token
+                api_token,
+                **client_class._category_options(category)
             )
 
         except KeyError:
@@ -364,7 +384,8 @@ class ExternalClients:
         base_url: str,
         username: Union[str, None],
         password: Union[str, None],
-        api_token: Union[str, None]
+        api_token: Union[str, None],
+        category: Union[str, None] = None
     ) -> ExternalDownloadClient:
         """Add an external client.
 
@@ -422,11 +443,13 @@ class ExternalClients:
         except KeyError:
             raise InvalidKeyValue('client_type', client_type)
 
+        category_options = ClientClass._category_options(category)
         ClientClass.test(
             normalise_base_url(base_url),
             username,
             password,
-            api_token
+            api_token,
+            **category_options
         )
 
         allowed_keys = [
@@ -439,7 +462,8 @@ class ExternalClients:
             'base_url': normalise_base_url(base_url),
             'username': username,
             'password': password,
-            'api_token': api_token
+            'api_token': api_token,
+            'category': category_options.get('category')
         }
         data = {
             k: v if k in allowed_keys else None
@@ -456,12 +480,12 @@ class ExternalClients:
                 enabled,
                 download_type, client_type,
                 title, base_url,
-                username, password, api_token
+                username, password, api_token, category
             ) VALUES (
                 :enabled,
                 :download_type, :client_type,
                 :title, :base_url,
-                :username, :password, :api_token
+                :username, :password, :api_token, :category
             );
             """,
             data
@@ -492,7 +516,7 @@ class ExternalClients:
                     download_type, client_type,
                     title, base_url,
                     username, password,
-                    api_token
+                    api_token, category
                 FROM external_download_clients
                 ORDER BY title, id;
                 """

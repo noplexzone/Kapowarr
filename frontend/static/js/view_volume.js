@@ -361,12 +361,30 @@ function showManualSearch(api_key, issue_id=null) {
 				);
 
 			const title = entry.querySelector('a');
-			title.href = result.link;
+			if (!result.usenet)
+				title.href = result.link;
+			else
+				title.removeAttribute('href');
 			title.innerText = result.display_title;
 
 			entry.querySelector('.source-column').innerText = result.indexer_title;
 			
-			entry.querySelector('.size-column').innerText = convertSize(result.size, 1);
+			entry.querySelector('.size-column').innerText = result.size < 0 ? '—' : convertSize(result.size, 1);
+			if (result.usenet && !result.search_only) {
+				const action = entry.querySelector('.search-action-column');
+				const button = document.createElement('button');
+				const status = document.createElement('span');
+				status.setAttribute('aria-live', 'polite');
+				button.type = 'button';
+				button.textContent = 'Grab';
+				button.onclick = () => grabUsenet(result, button, status, api_key, issue_id);
+				action.replaceChildren(button, status);
+				return;
+			}
+			if (result.search_only) {
+				entry.querySelector('.search-action-column').textContent = 'Search only';
+				return;
+			}
 
 			const download_button = entry.querySelector('.search-action-column :nth-child(1)');
 			download_button.classList.add('icon-text-color');
@@ -397,6 +415,28 @@ function showManualSearch(api_key, issue_id=null) {
 		hide([message], [table]);
 	});
 };
+
+async function grabUsenet(result, button, status, apiKey, issueId) {
+	button.disabled = true;
+	status.textContent = 'Sending to SABnzbd…';
+	const url = issueId ? `/issues/${issueId}/download` : `/volumes/${volume_id}/download`;
+	try {
+		const response = await sendAPI('POST', url, apiKey, {}, {
+			link: result.link, indexer_id: result.indexer_id, force_match: false
+		});
+		const json = await response.json();
+		status.textContent = json.result.length ? 'Added to Activity' : 'Already tracked';
+	} catch (error) {
+		const json = await error.json?.().catch(() => null);
+		if (json?.error === 'ExternalClientNotFound')
+			status.textContent = 'Enable a SABnzbd client in Settings first.';
+		else if (json?.error === 'EnqueuingDownloadFailure')
+			status.textContent = 'Release unavailable. Run Manual Search again.';
+		else
+			status.textContent = 'Grab not confirmed. Check SABnzbd before retrying.';
+		button.disabled = false;
+	}
+}
 
 function addManualSearch(link, indexer_id, force, button, api_key, issue_id=null) {
 	button.classList.remove('error');

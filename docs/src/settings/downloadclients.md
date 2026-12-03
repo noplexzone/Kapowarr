@@ -13,6 +13,32 @@ By adding at least one torrent client, Kapowarr is able to download torrents.
 !!! warning "Using localhost in combination with a Docker container"
     If the torrent client is hosted on the host OS, and Kapowarr is running inside a Docker container, then it is not possible to use `localhost` in the base URL of the torrent client. Instead, the IP address used by the host OS must be used.
 
+## SABnzbd (connection setup)
+
+In **Settings → Download Clients → External Download Clients**, add **SABnzbd**. Use the SABnzbd base URL as seen from Kapowarr, including any URL base (for example, `http://sabnzbd:8080/sabnzbd`), but leave off `/api`. Enter the full **API Key** from SABnzbd's General settings, not the NZB key, and click **Test**.
+
+Set **Category** to an existing SABnzbd category. The add form suggests `comics`; leave it blank to use SABnzbd's default routing. Existing clients keep their previous routing until edited. Kapowarr checks that the category exists and sends it on new grabs. It tracks only its own jobs by SABnzbd job ID and uses the completed path reported by SABnzbd, so the remote mapping must cover the category's actual output folder.
+
+Grab a matching release from [Prowlarr manual search](./indexers.md#prowlarr-newznab) to send it to SABnzbd and track it in **Activity → Queue**. Kapowarr resumes tracking after a restart without submitting the job again.
+
+Kapowarr attempts an import when a tracked SABnzbd job completes. Add a **Remote Path Mapping** for this client's completed directory first, even if the paths are identical on both sides. Keep the completed directory separate from the library root and Kapowarr's temporary download folder. This import currently supports a single clearly matched CBZ or ZIP for one regular issue, either as the reported file or directly inside the job folder. If Kapowarr can't import safely, the job stays in **Needs Import** and the queue shows the reason from the last attempt, even after a restart. Click **Import** to retry after correcting the problem. Restarting does not automatically retry a job already in **Needs Import**.
+
+Map the path as SABnzbd sees it to the path as Kapowarr sees it. For example, if SABnzbd reports `/data/downloads/usenet/complete/comics/<job>`, use `/data/downloads/usenet/complete/comics` as the **Remote Path**. If Kapowarr mounts that same category directory at `/downloads/comics`, use `/downloads/comics` as the **Local Path**. Map the category directory, not the individual job folder. After fixing the mapping, click **Import** again on the same queue entry; do not grab it again.
+
+If SABnzbd leaves numbered RAR parts (such as `release.part01.rar`) next to the unpacked comic, Kapowarr leaves them in place and does not count them as additional comics. A standalone RAR or another comic archive still blocks the import.
+
+Kapowarr copies the archive, links it to the issue, and records it in Activity History. It does not replace existing files, delete the SABnzbd job or source archive, or search for a replacement. Removing an entry from the queue only stops tracking it.
+
+If Kapowarr stops after placing the archive in the library but before recording the import, the next attempt can report that the destination file already exists. Kapowarr preserves that file and does not assume it belongs to the queued job. Review the existing file and its issue association before resolving the conflict, then retry the same queue entry instead of grabbing again.
+
+If SABnzbd reports a terminal failure, the job stays in Activity Queue as **Failed**, and Kapowarr records the failure once in Activity History. Check SABnzbd History for full details. A temporary client outage does not count as a failed download. Stopping tracking does not remove the SABnzbd job or its files, and Kapowarr does not grab a replacement automatically.
+
+The SABnzbd message “Unpacking failed, write error or disk is full?” appears as a **Warning**, not a terminal failure. Check free space and write permissions in SABnzbd. Kapowarr keeps tracking the same job and can import it if SABnzbd later reports that job completed. It does not retry the job itself.
+
+**Not Found in SABnzbd** means Kapowarr checked both the queue and history but found no live entry for the tracked job. **Status unavailable** means the check itself did not succeed. Neither state records a failure or triggers a replacement. Kapowarr keeps checking the same job until it reappears or you stop tracking it.
+
+If a job was reported complete but SABnzbd cannot confirm it just before automatic import, Kapowarr keeps checking rather than asking for a manual import. A confirmed completed job with an actual import blocker, such as a missing path mapping, still appears as **Needs Import**.
+
 ## Remote Path Mappings
 
 When a remote download client and Kapowarr do not run on the same machine (because at least one of them is on another machine or in a Docker container), then filepaths could not match up. For example, a torrent client might be running in a Docker container where the download folder is at `/downloads` which maps to `/home/media/downloads` on the host while Kapowarr is running on the host. Then when Kapowarr reaches out to the torrent client, it'll report that the file is located at `/downloads/file.ext`. But Kapowarr can actually find it at `/home/media/downloads/file.ext`. 'Remote Path Mappings' allows you to add such a mapping so that Kapowarr can translate filepaths that are reported by the external download client to where it can actually find it.

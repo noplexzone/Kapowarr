@@ -3,7 +3,7 @@
 from asyncio import gather, run
 from typing import Dict, List, Set, Tuple, TypedDict, TypeVar, Union
 
-from backend.base.definitions import (IndexerClient, IssueData,
+from backend.base.definitions import (DownloadType, IndexerClient, IssueData,
                                       MatchedSearchResultData, QueryBuilder,
                                       QueryResult, SearchAction,
                                       SearchIterationStats, SearchQuery,
@@ -35,7 +35,8 @@ class SearchCoordinator:
     def __init__(
         self,
         volume_id: int,
-        wanted_issues: List[int]
+        wanted_issues: List[int],
+        include_usenet: bool = False
     ) -> None:
         """Initalise the coordinator.
 
@@ -58,6 +59,8 @@ class SearchCoordinator:
 
         self.indexers: List[IndexerTeam] = []
         for client in IndexerClients.get_all_clients():
+            if client.download_type == DownloadType.USENET and not include_usenet:
+                continue
             if not client.get_indexer_data()["enabled"]:
                 continue
 
@@ -205,7 +208,7 @@ class SearchCoordinator:
         ]
 
         # Remove indexers that should stop
-        for idx, (action, _) in list(enumerate(actions)):
+        for idx, (action, _) in reversed(list(enumerate(actions))):
             if action == SearchAction.STOP:
                 del actions[idx]
                 await self.indexers[idx]["indexer"].shutdown()
@@ -272,7 +275,7 @@ class SearchCoordinator:
                     if match_result['match']:
                         stats.matched_count += 1
 
-                        if is_duplicate:
+                        if is_duplicate or indexer_result.get('search_only'):
                             pass
 
                         elif indexer_result["special_version"]:
@@ -354,8 +357,17 @@ def manual_search(
         f'#{issue_number}' if issue_number else ''
     )
 
-    coordinator = SearchCoordinator(volume_id, wanted_issues)
+    coordinator = SearchCoordinator(volume_id, wanted_issues, include_usenet=True)
     results = run(coordinator.search())
+    # Never serialize or log signed URLs. Only matched results from this
+    # particular manual search can be selected for a grab.
+    from backend.implementations.indexer_clients.usenet.Newznab import remember_release
+    for result in results:
+        nzb = result.pop('_nzb_url', None)
+        if nzb and result['match']:
+            remember_release(volume_id, issue_id, result['indexer_id'],
+                             result['link'], result['display_title'], nzb)
+            result['search_only'] = False
     LOGGER.debug('Manual search results: %s', results)
     return results
 

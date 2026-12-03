@@ -4,6 +4,7 @@ const brokenClientReasonMap = {
     version_not_supported: "The version is not supported",
     failed_processing_response: "Got an unexpected response back",
     access_denied: "Access denied by client but not because of invalid credentials",
+	category_not_found: "Category not found in SABnzbd. Use an existing category or leave it blank.",
 	invalid_credentials: "Failed to login with the given credentials"
 }
 
@@ -51,12 +52,28 @@ function createApiTokenInput(id) {
 	token_row.appendChild(token_header)
 	const token_container = document.createElement('td');
 	const token_input = document.createElement('input');
-	token_input.type = 'text'
+	token_input.type = 'password'
 	token_input.id = id;
 	token_container.appendChild(token_input);
 	token_row.appendChild(token_container);
 	return token_row;
 };
+
+function createCategoryInput(id, value) {
+	const row = document.createElement('tr');
+	const label = document.createElement('label');
+	label.htmlFor = id;
+	label.textContent = 'Category';
+	const input = document.createElement('input');
+	input.id = id;
+	input.type = 'text';
+	input.value = value;
+	input.placeholder = 'Blank uses SABnzbd default';
+	row.append(document.createElement('th'), document.createElement('td'));
+	row.cells[0].append(label);
+	row.cells[1].append(input);
+	return row;
+}
 
 function loadEditTorrent(api_key, id) {
 	const form = document.querySelector('#edit-torrent-form tbody');
@@ -73,6 +90,7 @@ function loadEditTorrent(api_key, id) {
 	.then(client_data => {
 		const client_type = client_data.result.client_type;
 		form.dataset.type = client_type;
+		form.dataset.downloadType = client_data.result.download_type;
 		const client_options = client_data.result.required_tokens;
 
 		form.querySelector('#edit-title-input').value =
@@ -105,6 +123,8 @@ function loadEditTorrent(api_key, id) {
 			form.appendChild(token_input);
 		};
 
+		if (client_options.includes('category'))
+			form.appendChild(createCategoryInput('edit-category-input', client_data.result.category || ''));
 		showWindow('edit-torrent-window');
 	});
 };
@@ -124,7 +144,8 @@ function saveEditTorrent() {
 				base_url: form.querySelector('#edit-baseurl-input').value,
 				username: form.querySelector('#edit-username-input')?.value || null,
 				password: form.querySelector('#edit-password-input')?.value || null,
-				api_token: form.querySelector('#edit-token-input')?.value || null
+				api_token: form.querySelector('#edit-token-input')?.value || null,
+				category: form.querySelector('#edit-category-input')?.value || null
 			};
 			sendAPI('PUT', `/externalclients/${id}`, api_key, {}, data)
 			.then(response => {
@@ -159,12 +180,13 @@ async function testEditTorrent(api_key) {
 	const test_button = document.querySelector('#test-torrent-edit');
 	test_button.classList.remove('show-success', 'show-fail');
 	const data = {
-		download_type: 2,
+		download_type: Number(form.dataset.downloadType),
 		client_type: form.dataset.type,
 		base_url: form.querySelector('#edit-baseurl-input').value,
 		username: form.querySelector('#edit-username-input')?.value || null,
 		password: form.querySelector('#edit-password-input')?.value || null,
 		api_token: form.querySelector('#edit-token-input')?.value || null,
+		category: form.querySelector('#edit-category-input')?.value || null,
 	};
 	return await sendAPI('POST', '/externalclients/test', api_key, {}, data)
 	.then(response => response.json())
@@ -206,19 +228,22 @@ function loadTorrentList(api_key) {
 
 	fetchAPI('/externalclients/options', api_key)
 	.then(json => {
-		Object.keys(json.result[2]).forEach(c => {
-			const entry = document.createElement('button');
-			entry.innerText = c;
-			entry.onclick = e => loadAddTorrent(api_key, c);
-			table.appendChild(entry);
+		Object.entries(json.result).forEach(([type, clients]) => {
+			Object.entries(clients).forEach(([name, tokens]) => {
+				const entry = document.createElement('button');
+				entry.innerText = name;
+				entry.onclick = () => loadAddTorrent(type, name, tokens);
+				table.appendChild(entry);
+			});
 		});
 		showWindow('choose-torrent-window');
 	});
 };
 
-function loadAddTorrent(api_key, client_type) {
+function loadAddTorrent(download_type, client_type, client_options) {
 	const form = document.querySelector('#add-torrent-form tbody');
 	form.dataset.type = client_type;
+	form.dataset.downloadType = download_type;
 	form.querySelectorAll(
 		'tr:not(:has(input#add-title-input, input#add-enabled-input, input#add-baseurl-input))'
 	).forEach(el => el.remove());
@@ -229,21 +254,16 @@ function loadAddTorrent(api_key, client_type) {
 		'#add-title-input, #add-enabled-input, #add-baseurl-input'
 	).forEach(el => el.value = '');
 
-	fetchAPI('/externalclients/options', api_key)
-	.then(json => {
-		const client_options = json.result[2][client_type];
+	if (client_options.includes('username'))
+		form.appendChild(createUsernameInput('add-username-input'));
+	if (client_options.includes('password'))
+		form.appendChild(createPasswordInput('add-password-input'));
+	if (client_options.includes('api_token'))
+		form.appendChild(createApiTokenInput('add-token-input'));
+	if (client_options.includes('category'))
+		form.appendChild(createCategoryInput('add-category-input', 'comics'));
 
-		if (client_options.includes('username'))
-			form.appendChild(createUsernameInput('add-username-input'));
-
-		if (client_options.includes('password'))
-			form.appendChild(createPasswordInput('add-password-input'));
-
-		if (client_options.includes('api_token'))
-			form.appendChild(createApiTokenInput('add-token-input'));
-
-		showWindow('add-torrent-window');
-	});
+	showWindow('add-torrent-window');
 };
 
 function saveAddTorrent() {
@@ -255,14 +275,15 @@ function saveAddTorrent() {
 
 			const form = document.querySelector('#add-torrent-form tbody');
 			const data = {
-				download_type: 2,
+				download_type: Number(form.dataset.downloadType),
 				client_type: form.dataset.type,
 				title: form.querySelector('#add-title-input').value,
 				enabled: form.querySelector('#add-enabled-input').checked,
 				base_url: form.querySelector('#add-baseurl-input').value,
 				username: form.querySelector('#add-username-input')?.value || null,
 				password: form.querySelector('#add-password-input')?.value || null,
-				api_token: form.querySelector('#add-token-input')?.value || null
+				api_token: form.querySelector('#add-token-input')?.value || null,
+				category: form.querySelector('#add-category-input')?.value || null
 			};
 			sendAPI('POST', '/externalclients', api_key, {}, data)
 			.then(response => {
@@ -292,12 +313,13 @@ async function testAddTorrent(api_key) {
 	const test_button = document.querySelector('#test-torrent-add');
 	test_button.classList.remove('show-success', 'show-fail');
 	const data = {
-		download_type: 2,
+		download_type: Number(form.dataset.downloadType),
 		client_type: form.dataset.type,
 		base_url: form.querySelector('#add-baseurl-input').value,
 		username: form.querySelector('#add-username-input')?.value || null,
 		password: form.querySelector('#add-password-input')?.value || null,
 		api_token: form.querySelector('#add-token-input')?.value || null,
+		category: form.querySelector('#add-category-input')?.value || null,
 	};
 	return await sendAPI('POST', '/externalclients/test', api_key, {}, data)
 	.then(response => response.json())

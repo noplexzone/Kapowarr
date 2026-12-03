@@ -100,6 +100,16 @@ function createGCServicePreferenceInput(inputId) {
 	return row;
 }
 
+function addIndexerToken(form, id, value = '') {
+	const row = document.createElement('tr');
+	row.innerHTML = '<th><label>API Key</label></th><td><input type="password" required></td>';
+	row.querySelector('label').htmlFor = id;
+	const input = row.querySelector('input');
+	input.id = id;
+	input.value = value;
+	form.appendChild(row);
+}
+
 function loadEditIndexer(apiKey, indexerId) {
 	const form = document.querySelector('#edit-indexer-form tbody');
 	form.dataset.id = indexerId;
@@ -126,6 +136,8 @@ function loadEditIndexer(apiKey, indexerId) {
 
 		form.querySelector('#edit-url-input').value =
 			clientData.result.url;
+		if (clientOptions.includes('api_token'))
+			addIndexerToken(form, 'edit-indexer-token', clientData.result.api_token ?? '');
 
 		if (clientOptions.includes('gc_avoid_large_downloads')) {
 			const gcAvoidInput = createGCAvoidLargeDownloadsInput('edit-gc-avoid-input');
@@ -165,6 +177,7 @@ function saveEditIndexer() {
 				title: form.querySelector('#edit-title-input').value,
 				enabled: form.querySelector('#edit-enabled-input').checked,
 				url: form.querySelector('#edit-url-input').value,
+				api_token: form.querySelector('#edit-indexer-token')?.value,
 				gc_service_preference: gcServicePreference,
 				gc_avoid_large_downloads: form.querySelector('#edit-gc-avoid-input')?.checked ?? null,
 			};
@@ -193,6 +206,7 @@ async function testEditIndexer(apiKey) {
 		download_type: parseInt(form.dataset.download_type),
 		client_type: form.dataset.type,
 		url: form.querySelector('#edit-url-input').value,
+		api_token: form.querySelector('#edit-indexer-token')?.value,
 		gc_service_preference: gcServicePreference,
 		gc_avoid_large_downloads: form.querySelector('#edit-gc-avoid-input')?.checked ?? null,
 	};
@@ -258,6 +272,8 @@ function loadAddIndexer(apiKey, downloadType, clientType) {
 	fetchAPI('/indexers/options', apiKey)
 	.then(json => {
 		const clientOptions = json.result[downloadType][clientType];
+		if (clientOptions.required_tokens.includes('api_token'))
+			addIndexerToken(form, 'add-indexer-token');
 
 		if (clientOptions.required_tokens.includes('gc_avoid_large_downloads'))
 			form.appendChild(createGCAvoidLargeDownloadsInput('add-gc-avoid-input'));
@@ -292,6 +308,7 @@ function saveAddIndexer() {
 				title: form.querySelector('#add-title-input').value,
 				enabled: form.querySelector('#add-enabled-input').checked,
 				url: form.querySelector('#add-url-input').value,
+				api_token: form.querySelector('#add-indexer-token')?.value,
 				gc_service_preference: gcServicePreference,
 				gc_avoid_large_downloads: form.querySelector('#add-gc-avoid-input')?.checked ?? null,
 			};
@@ -329,6 +346,7 @@ async function testAddIndexer(apiKey) {
 		download_type: parseInt(form.dataset.download_type),
 		client_type: form.dataset.type,
 		url: form.querySelector('#add-url-input').value,
+		api_token: form.querySelector('#add-indexer-token')?.value,
 		gc_service_preference: gcServicePreference,
 		gc_avoid_large_downloads: form.querySelector('#add-gc-avoid-input')?.checked ?? null,
 	};
@@ -349,7 +367,8 @@ async function testAddIndexer(apiKey) {
 };
 
 const typeToList = {
-	1: document.querySelector("#ddl-indexer-list")
+	1: document.querySelector("#ddl-indexer-list"),
+	3: document.querySelector("#usenet-indexer-list")
 };
 
 function loadIndexers(apiKey) {

@@ -44,8 +44,8 @@ function fillHistory(api_key) {
 			entry.querySelector('td:nth-child(4)').innerText = formatted_date;
 			
 			if (obj.success !== null)
-				entry.querySelector('td:nth-child(5)').innerText =
-					obj.success ? 'Success' : 'Failed';
+				entry.querySelector('td:nth-child(5)').textContent = obj.success ? 'Success'
+					: obj.failure_message ? `Failed — ${obj.failure_message}` : 'Failed';
 
 			HistoryEls.table.appendChild(entry);
 		});

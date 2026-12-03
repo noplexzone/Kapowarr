@@ -10,8 +10,10 @@ const QEls = {
 // Filling data
 //
 function addQueueEntry(api_key, obj) {
+	if (QEls.queue.querySelector(`tr[data-id="${obj.id}"]`)) return;
 	const entry = QEls.queue_entry.cloneNode(true);
 	entry.dataset.id = obj.id;
+	entry.dataset.type = obj.type;
 	QEls.queue.appendChild(entry);
 
 	const title = entry.querySelector('a:first-of-type');
@@ -21,7 +23,8 @@ function addQueueEntry(api_key, obj) {
 	const source = entry.querySelector('td:nth-child(3) a')
     source.innerText =
 		obj.source_name.charAt(0).toUpperCase() + obj.source_name.slice(1);
-    source.href = obj.web_link;
+    if (obj.web_link) source.href = obj.web_link;
+    else source.removeAttribute('href');
     source.title = `Page Title:\n${obj.web_title}`;
     if (obj.web_sub_title !== null)
         source.title += `\n\nSub Section:\n${obj.web_sub_title}`;
@@ -42,26 +45,48 @@ function addQueueEntry(api_key, obj) {
         blocklist=true
     );
 
+	if (obj.type === 'sabnzbd') {
+		entry.querySelectorAll('.move-up-dl, .move-down-dl, .blocklist-dl').forEach(button => button.remove());
+		const remove = entry.querySelector('.remove-dl');
+		remove.title = 'Stop tracking (keeps the SABnzbd job and files)';
+		remove.setAttribute('aria-label', remove.title);
+		const button = entry.querySelector('.import-dl');
+		button.onclick = () => importCompleted(obj.id, api_key, entry);
+	}
 	updateQueueEntry(obj);
 };
 
 function updateQueueEntry(obj) {
 	const tr = document.querySelector(`#queue > tr[data-id="${obj.id}"]`);
+	if (!tr) return;
 	tr.dataset.status = obj.status;
-	tr.querySelector('td:nth-child(1)').innerText =
-		obj.status.charAt(0).toUpperCase() + obj.status.slice(1);
+	const missing = obj.status === 'not found in sabnzbd';
+	tr.querySelector('.queue-status').innerText = missing ? 'Not Found in SABnzbd'
+		: obj.status === 'needs import' ? 'Needs Import' : obj.status.charAt(0).toUpperCase() + obj.status.slice(1);
+	tr.querySelector('.import-dl').hidden = tr.dataset.type !== 'sabnzbd' || obj.status !== 'needs import';
+	if (!tr.querySelector('.import-dl').disabled) {
+		let message = obj.warning_message || obj.failure_message || '';
+		if (obj.status === 'needs import') {
+			message = obj.import_message || 'Click Import to check or retry this job.';
+		} else if (missing) {
+			message = 'This job is not in the SABnzbd queue or history. Kapowarr will keep checking.';
+		} else if (tr.dataset.type === 'sabnzbd' && obj.status === 'status unavailable') {
+			message = 'Could not check SABnzbd. Kapowarr will keep trying.';
+		}
+		tr.querySelector('.import-message').textContent = message;
+	}
 	tr.querySelector('td:nth-child(4)').innerText =
-		convertSize(obj.size, 1);
+		obj.size < 0 ? '—' : convertSize(obj.size, 1);
 	tr.querySelector('td:nth-child(5)').innerText =
 		minDecimalPoints(Math.round(obj.speed / 100000) / 10, 2) + 'MB/s';
 	tr.querySelector('td:nth-child(6)').innerText =
-		obj.size === -1
+		obj.size === -1 && tr.dataset.type !== 'sabnzbd'
 			? convertSize(obj.progress, 1)
 			: minDecimalPoints(Math.round(obj.progress * 10) / 10, 2) + '%';
 };
 
 function removeQueueEntry(id) {
-	document.querySelector(`#queue > tr[data-id="${id}"]`).remove();
+	document.querySelector(`#queue > tr[data-id="${id}"]`)?.remove();
 };
 
 function fillQueue(api_key) {
@@ -75,6 +100,22 @@ function fillQueue(api_key) {
 //
 // Actions
 //
+async function importCompleted(id, apiKey, entry) {
+	const button = entry.querySelector('.import-dl');
+	const message = entry.querySelector('.import-message');
+	button.disabled = true;
+	message.textContent = 'Importing comic…';
+	try {
+		const response = await sendAPI('POST', `/activity/queue/${id}/import`, apiKey);
+		if (response?.ok) removeQueueEntry(id);
+	} catch (error) {
+		const data = await error.json?.().catch(() => null);
+		message.textContent = data?.result?.message || 'Import not confirmed. Check Activity and the library before retrying.';
+	} finally {
+		button.disabled = false;
+	}
+}
+
 function deleteAll(api_key) {
    sendAPI('DELETE', '/activity/queue', api_key);
 };
@@ -102,8 +143,8 @@ function deleteEntry(id, api_key, blocklist=false) {
 usingApiKey()
 .then(api_key => {
 	fillQueue(api_key);
-	socket.on('queue_added', data => addQueueEntry(api_key, data));
-	socket.on('queue_status', updateQueueEntry);
-	socket.on('queue_ended', data => removeQueueEntry(data.id));
+	socket?.on('queue_added', data => addQueueEntry(api_key, data));
+	socket?.on('queue_status', updateQueueEntry);
+	socket?.on('queue_ended', data => removeQueueEntry(data.id));
     QEls.tool_bar.remove_all.onclick = e => deleteAll(api_key);
 });

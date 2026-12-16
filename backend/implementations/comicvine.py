@@ -5,11 +5,13 @@ Search for volumes/issues and fetch metadata for them on ComicVine
 """
 
 from asyncio import gather, run, sleep
+from datetime import date
 from json import JSONDecodeError
 from re import IGNORECASE, compile
-from typing import Any, AsyncGenerator, Dict, Iterable, List, Sequence, Union
+from urllib.parse import urlsplit
+from typing import Any, AsyncGenerator, Callable, Dict, Iterable, List, Sequence, Union
 
-from aiohttp import ContentTypeError
+from aiohttp import ClientSession, ClientTimeout, ContentTypeError
 from aiohttp.client_exceptions import ClientError
 from bs4 import BeautifulSoup, Tag
 
@@ -17,7 +19,8 @@ from backend.base.custom_exceptions import (InvalidKeyValue,
                                             MetadataSourceRateLimitReached,
                                             VolumeNotMatched)
 from backend.base.definitions import (Constants, FilenameData, IssueMetadata,
-                                      StatusType, T, VolumeMetadata)
+                                      StatusType, T, VolumeMetadata,
+                                      VolumeSearchMetadata)
 from backend.base.file_extraction import (extract_issue_number,
                                           extract_volume_number, volume_regex)
 from backend.base.helpers import (AsyncSession, Session, batched,
@@ -49,6 +52,23 @@ translation_regex = compile(
 headers = {'h2', 'h3', 'h4', 'h5', 'h6'}
 lists = {'ul', 'ol'}
 # autopep8: on
+
+
+_TPB_LABEL = r'(?:tpb|trade[\s-]+paperbacks?)'
+_TPB_TITLE = compile(rf'\b{_TPB_LABEL}(?:\s+(?:edition|(?:vol(?:ume)?\.?\s*)?\d+))?[)\]]?\s*$', IGNORECASE)
+_TPB_INTRO = compile(
+    rf'^(?:(?:this is|published as)\s+)?(?:(?:a|the|this)\s+)?{_TPB_LABEL}'
+    r'(?=\s*(?:[.,:;]|$)|\s+(?:edition\b|collect(?:s|ing)\b|reprints?\b|(?:which|that)\s+(?:collects|reprints)\b))',
+    IGNORECASE,
+)
+
+
+def _is_trade_paperback(title: str, deck: Union[str, None], description: Union[str, None]) -> bool:
+    """Use explicit format metadata, not issue count or incidental mentions."""
+    return bool(_TPB_TITLE.search(title)) or any(
+        _TPB_INTRO.match(BeautifulSoup(value, 'html.parser').get_text(' ', strip=True))
+        for value in (deck, description) if value
+    )
 
 
 def _clean_description(description: str, short: bool = False) -> str:
@@ -383,21 +403,23 @@ class ComicVine:
     def __format_search_output(
         self,
         search_results: List[Dict[str, Any]]
-    ) -> List[VolumeMetadata]:
+    ) -> List[VolumeSearchMetadata]:
         """Format the API output containing volume search results.
 
         Args:
             search_results (List[Dict[str, Any]]): The API output.
 
         Returns:
-            List[VolumeMetadata]: The formatted data.
+            List[VolumeSearchMetadata]: The formatted data.
         """
         cursor = get_db()
 
-        formatted_results = [
-            self.__format_volume_output(r)
-            for r in search_results
-        ]
+        formatted_results: List[VolumeSearchMetadata] = []
+        for raw in search_results:
+            volume = self.__format_volume_output(raw)
+            formatted_results.append({**volume, 'is_tpb': _is_trade_paperback(
+                volume['title'], raw.get('deck'), volume['description']
+            )})
 
         # Mark entries that are already added
         volume_ids: Dict[int, int] = dict(cursor.execute(f"""
@@ -677,6 +699,111 @@ class ComicVine:
 
             return issue_infos
 
+    async def fetch_issue_cover(self, comicvine_id: int) -> Union[str, None]:
+        """Resolve only this catalog issue's cover, not the series artwork."""
+        url = f'{Constants.CV_API_URL}/issue/4000-{comicvine_id}/'
+        params = {**self._params, 'field_list': 'id,image'}
+        try:
+            async with ClientSession(headers={'User-Agent': Constants.DEFAULT_USERAGENT},
+                                     timeout=ClientTimeout(total=5), trust_env=True) as session:
+                async with session.get(url, params=params, allow_redirects=False) as response:
+                    if response.status != 200:
+                        return None
+                    data = await response.json()
+            issue = data['results']
+            if data['status_code'] != 1 or issue['id'] != comicvine_id:
+                return None
+            cover = issue['image']['small_url']
+            if not isinstance(cover, str):
+                return None
+            parsed = urlsplit(cover)
+            if (parsed.scheme == 'https' and parsed.netloc in
+                    ('comicvine.gamespot.com', 'comicvine1.cbsistatic.com', 'comicvine1.gamespot.com')):
+                # Comic Vine currently returns /a/uploads/; retain the legacy path too.
+                if (parsed.path.startswith(('/a/uploads/', '/uploads/'))
+                        and not parsed.query and not parsed.fragment):
+                    return cover
+        except (ClientError, TimeoutError, KeyError, TypeError, ValueError):
+            pass
+        return None
+
+    async def discover_releases(self, start: date, end: date,
+                                before_request: Callable[[], None] = lambda: None) -> tuple[list[dict], bool]:
+        """Fetch bounded, on-sale-dated issues and lightweight series details."""
+        page_size, max_pages = 100, 10
+        params = {
+            'filter': f'store_date:{start}|{end}', 'sort': 'store_date:desc,id:desc',
+            'field_list': 'id,issue_number,name,store_date,volume,image',
+            'limit': page_size,
+        }
+
+        async def rows(path, query):
+            before_request()
+            data = await self.__call_api(session, path, query)
+            if data.get('status_code') != 1 or not isinstance(data.get('results'), list):
+                raise MetadataSourceRateLimitReached
+            return data
+
+        async with AsyncSession() as session:
+            first = await rows('/issues', params)
+            total = int(first['number_of_total_results'])
+            issues = first['results'].copy()
+            for offsets in batched(range(page_size, min(total, page_size * max_pages), page_size), 3):
+                for page in await gather(*(rows('/issues', {**params, 'offset': offset}) for offset in offsets)):
+                    issues.extend(page['results'])
+
+            cards = {}
+            seen = set()
+            duplicate = False
+            for issue in issues:
+                volume = issue.get('volume') or {}
+                issue_id, volume_id = issue.get('id'), volume.get('id')
+                if type(issue_id) is not int or type(volume_id) is not int or issue_id <= 0 or volume_id <= 0:
+                    continue
+                if issue_id in seen:
+                    duplicate = True
+                    continue
+                try:
+                    day = date.fromisoformat(issue.get('store_date'))
+                except (TypeError, ValueError):
+                    continue
+                if not start <= day < end:
+                    continue
+                seen.add(issue_id)
+                card = cards.setdefault(volume_id, {
+                    'comicvine_id': volume_id, 'title': volume.get('name') or 'Untitled series',
+                    'publisher': None, 'year': None, 'issues': [],
+                })
+                card['issues'].append({
+                    'comicvine_id': issue_id, 'number': issue.get('issue_number'),
+                    'title': issue.get('name'), 'date': day.isoformat(), 'first_issue': False,
+                    'cover': (issue.get('image') or {}).get('small_url'),
+                })
+
+            async def volume_page(ids):
+                return await rows('/volumes', {
+                    'filter': 'id:' + '|'.join(map(str, ids)),
+                    'field_list': 'id,name,publisher,start_year,first_issue', 'limit': 100,
+                })
+
+            for batches in batched(list(batched(list(cards), 100)), 3):
+                for page in await gather(*(volume_page(ids) for ids in batches)):
+                    for volume in page['results']:
+                        card = cards.get(volume.get('id'))
+                        if card is None:
+                            continue
+                        card['title'] = volume.get('name') or card['title']
+                        card['publisher'] = (volume.get('publisher') or {}).get('name')
+                        card['year'] = normalise_year(str(volume.get('start_year') or ''))
+                        first_id = (volume.get('first_issue') or {}).get('id')
+                        for issue in card['issues']:
+                            issue['first_issue'] = issue['comicvine_id'] == first_id
+
+            for card in cards.values():
+                card['issues'].sort(key=lambda issue: (issue['date'], issue['comicvine_id']), reverse=True)
+            partial = duplicate or total > page_size * max_pages or len(issues) < min(total, page_size * max_pages)
+            return list(cards.values()), partial
+
     async def __search_volume(
         self, query: str
     ) -> List[Dict[str, Any]]:
@@ -714,7 +841,7 @@ class ComicVine:
         self,
         query: str,
         allow_rate_limit_reached: bool = False
-    ) -> List[VolumeMetadata]:
+    ) -> List[VolumeSearchMetadata]:
         """Search for volumes.
 
         Args:
@@ -730,7 +857,7 @@ class ComicVine:
             InvalidKeyValue: The API key is not valid.
 
         Returns:
-            List[VolumeMetadata]: The search results.
+            List[VolumeSearchMetadata]: The search results.
         """
         LOGGER.debug(f'Searching for volumes with the query {query}')
 

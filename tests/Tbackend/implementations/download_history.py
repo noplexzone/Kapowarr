@@ -27,7 +27,8 @@ class DownloadHistoryTest(TestCase):
                     VALUES (?, ?, ?, ?, ?, ?)''',
                     [('legacy', 1, None, None, 1, None), ('old failure', 2, False, 'Fixture failure', 1, 1)]
                     + [(f'import {i}', 3, True, None, 1, 1) for i in range(50)]
-                    + [('new failure', 4, False, None, None, None)])
+                    + [('new failure', 86400, False, None, None, None)])
+                db.execute("UPDATE download_history SET web_title = 'Alpha + 100%', source = 'Example Indexer' WHERE file_title = 'old failure'")
                 commit()
 
             client = app.test_client()
@@ -48,6 +49,14 @@ class DownloadHistoryTest(TestCase):
             self.assertEqual(history(outcome='success'), ([f'import {i}' for i in reversed(range(50))], False))
             self.assertEqual(history(outcome='unknown'), (['legacy'], False))
             self.assertEqual(history(outcome='unknown', issue_id=1), ([], False))
-            for params in ({'outcome': 'invalid'}, {'offset': -1}, {'offset': 2**63}):
+            self.assertEqual(history(search='alpha #1', outcome='failed', source='indexer'), (['old failure'], False))
+            self.assertEqual(history(search='+ 100%'), (['old failure'], False))
+            self.assertEqual(history(outcome='failed', end='1970-01-01'), (['old failure'], False))
+            self.assertEqual(history(start='1970-01-02'), (['new failure'], False))
+            rows = client.get(route, query_string={**auth, 'outcome': 'failed'}).json['result']
+            self.assertEqual([(row['volume_title'], row['issue_number']) for row in rows], [(None, None), ('Alpha', '1')])
+            for params in ({'outcome': 'invalid'}, {'offset': -1}, {'offset': 2**63},
+                           {'start': '1970-02-30'}, {'start': '1970-01-02', 'end': '1970-01-01'},
+                           {'search': 'x' * 301}):
                 with self.subTest(params=params):
                     self.assertEqual(client.get(route, query_string={**auth, **params}).status_code, 400)

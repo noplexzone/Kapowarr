@@ -20,8 +20,6 @@ const about_table = `
 | Kapowarr version | {k_version} |
 | Python version | {p_version} |
 | Database version | {d_version} |
-| Database location | {d_loc} |
-| Data folder | {folder} |
 | OS | {os} |
 | Can run 64bit | {runs_64bit} |
 
@@ -73,8 +71,6 @@ function loadAbout(apiKey) {
 				.replace('{k_version}', json.result.version)
 				.replace('{p_version}', json.result.python_version)
 				.replace('{d_version}', json.result.database_version)
-				.replace('{d_loc}', json.result.database_location)
-				.replace('{folder}', json.result.data_folder)
 				.replace('{os}', json.result.os)
 				.replace('{runs_64bit}', json.result.runs_64bit)
 			);
@@ -121,46 +117,12 @@ function loadStatus(apiKey) {
 	.catch(e => console.log(e))
 }
 
-async function checkSabImportFolders(apiKey, button) {
-	const results = document.querySelector('#sab-import-results');
-	const messages = {
-		reachable: 'Completed folder is readable.',
-		unreadable: 'Completed folder is missing or unreadable. Check container mounts, permissions, or Remote Path Mappings.',
-		unverified: 'Could not verify the completed folder. Check the connection, API key, and category in Settings → Download Clients.'
-	};
-
-	button.disabled = true;
-	results.textContent = 'Checking folders…';
-	try {
-		const { result } = await fetchAPI('/system/status/sab-import', apiKey);
-		if (!result.length) {
-			results.textContent = 'No enabled SABnzbd clients.';
-			return;
-		}
-		const list = document.createElement('ul');
-		for (const { title, status } of result) {
-			const item = document.createElement('li');
-			item.textContent = `${title}: ${messages[status] ?? messages.unverified}`;
-			list.appendChild(item);
-		}
-		results.replaceChildren(list);
-	} catch {
-		results.textContent = 'Could not run the SABnzbd folder check. Try again.';
-	} finally {
-		button.disabled = false;
-	}
-}
-
 // code run on load
 
 usingApiKey()
 .then(api_key => {
 	loadStatus(api_key);
 	loadAbout(api_key);
-
-	const sabCheck = document.querySelector('#sab-import-check');
-	sabCheck.onclick = () => checkSabImportFolders(api_key, sabCheck);
-	sabCheck.disabled = false;
 
 	StatEls.buttons.restart.onclick =
 		e => {

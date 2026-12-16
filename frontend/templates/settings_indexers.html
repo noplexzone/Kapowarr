@@ -96,20 +96,13 @@
 {% block main %}
 <main>
 	<div class="settings-container">
-		<h2>DDL</h2>
-		<div id="ddl-indexer-list" class="client-list">
-			<button id="add-ddl-indexer" class="add-button icon-text-color" title="Add DDL indexer">
-				<img src="{{url_base}}/static/img/cancel.svg" alt="">
+		<h2>Indexers</h2>
+		<div id="indexer-list" class="indexer-grid">
+			<button id="add-indexer" class="indexer-card indexer-add" type="button">
+				<span aria-hidden="true">+</span> Add Indexer
 			</button>
 		</div>
-	</div>
-	<div class="settings-container">
-		<h2>Usenet</h2>
-		<div id="usenet-indexer-list" class="client-list">
-			<button id="add-usenet-indexer" class="add-button icon-text-color" title="Add Usenet indexer">
-				<img src="{{url_base}}/static/img/cancel.svg" alt="">
-			</button>
-		</div>
+		<p id="indexer-list-status" role="status" hidden></p>
 	</div>
 </main>
 {% endblock main %}

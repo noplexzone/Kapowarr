@@ -21,6 +21,20 @@ button {
 	background-color: transparent;
 }
 
+.theme-control {
+	font: inherit;
+	color: var(--text-color);
+	background: var(--background-color);
+	border: 1px solid var(--border-color);
+	border-radius: .35rem;
+	min-height: 2.5rem;
+	padding: .35rem .65rem;
+}
+.theme-control:hover:not(:disabled) { background: var(--hover-color); }
+.theme-control:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
+.theme-control[aria-pressed="true"] { border-color: var(--accent-color); background: var(--hover-color); }
+.theme-control:disabled { opacity: .65; cursor: default; }
+
 button:has(img, svg) {
 	display: inline-flex;
 	justify-content: center;
@@ -72,8 +86,12 @@ noscript {
 	--dark-color: #464b51;
 
 	--accent-color: #ebc700;
+	--on-accent-color: #17181d;
+	--accent-text-color: #685600;
+	--control-color-scheme: light;
 	--success-color: #54db68;
 	--error-color: #db5461;
+	--error-text-color: #a52537;
 
 	--header-background-color: var(--accent-color);
 	--header-color: var(--dark-color);
@@ -84,7 +102,7 @@ noscript {
 	--border-color: var(--mid-color);
 	--foreground-color: var(--light-color);
 	--text-color: var(--dark-color);
-	--dimmed-text-color: var(--darker-color);
+	--dimmed-text-color: #5d646c;
 
 	--nav-background-color: var(--dark-color);
 	--nav-color: var(--light-color);
@@ -92,6 +110,9 @@ noscript {
 }
 
 :root.dark-mode {
+	--accent-text-color: var(--accent-color);
+	--control-color-scheme: dark;
+	--error-text-color: #ff9aa4;
 	--dark-color: #202020;
 	--darker-color: #242424;
 	--gray-color: #272727;
@@ -113,6 +134,48 @@ noscript {
 	--nav-background-color: var(--gray-color);
 	--nav-color: var(--light-color);
 	--volume-info-background-color: var(--dark-color);
+}
+
+:root[data-theme="spider-man"] {
+	--header-background-color: #ff737d;
+	--accent-color: #ff8993;
+	--background-color: #131a2a;
+	--foreground-color: #202d46;
+	--hover-color: #2c3c5b;
+	--border-color: #647898;
+	--tool-bar-color: #263754;
+	--nav-background-color: #19253c;
+	--volume-info-background-color: #19253c;
+	--text-color: #f3f6ff;
+	--dimmed-text-color: #becbe1;
+}
+
+:root[data-theme="invincible"] {
+	--header-background-color: #ffdc55;
+	--accent-color: #69d9ff;
+	--background-color: #101c29;
+	--foreground-color: #1a3044;
+	--hover-color: #254156;
+	--border-color: #60839a;
+	--tool-bar-color: #21405a;
+	--nav-background-color: #142638;
+	--volume-info-background-color: #142638;
+	--text-color: #f0f9ff;
+	--dimmed-text-color: #b9d4e4;
+}
+
+:root[data-theme="hulk"] {
+	--header-background-color: #a6e475;
+	--accent-color: #b8ed8e;
+	--background-color: #191523;
+	--foreground-color: #2d233b;
+	--hover-color: #3c2e50;
+	--border-color: #85719c;
+	--tool-bar-color: #392b4b;
+	--nav-background-color: #241c31;
+	--volume-info-background-color: #241c31;
+	--text-color: #f8f1ff;
+	--dimmed-text-color: #d3c4e2;
 }
 
 ::-webkit-scrollbar {
@@ -192,6 +255,7 @@ body {
 	flex-direction: column;
 	overflow-y: auto;
 	background-color: var(--background-color);
+	color: var(--text-color);
 	font-family: 'Roboto', 'open sans', 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif;
 }
 
@@ -207,6 +271,7 @@ header {
 
 	padding: .5rem;
 	background-color: var(--header-background-color);
+	color: var(--header-color);
 
 	font-size: .9rem;
 }
@@ -294,7 +359,7 @@ nav svg {
 	font-size: .8rem;
 }
 
-#system-issues-badge {
+#system-issues-badge, #activity-queue-badge:not([hidden]) {
 	display: inline-flex;
 	justify-content: center;
 	align-items: center;
@@ -367,6 +432,7 @@ main > *:not(.tool-bar-container) {
 	background-color: var(--tool-bar-color);
 }
 
+
 .tool-bar > select {
 	height: unset;
 	width: 100%;
@@ -434,7 +500,7 @@ main > *:not(.tool-bar-container) {
 }
 
 .description a {
-	color: var(--accent-color);
+	color: var(--accent-text-color);
 }
 
 .hidden {
@@ -442,7 +508,7 @@ main > *:not(.tool-bar-container) {
 }
 
 .error {
-	color: var(--error-color) !important;
+	color: var(--error-text-color) !important;
 	font-size: .9rem !important;
 }
 

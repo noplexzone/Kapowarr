@@ -2,10 +2,12 @@
 {% from "base.html" import icon_button, window, loading_window %}
 {% block title %}Volume{% endblock %}
 {% block css %}
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/import_review.css') }}">
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/window.css') }}">
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/view_volume.css') }}">
 {% endblock %}
 {% block js %}
+	<script src="{{ url_for('static', filename='js/import_review.js') }}" defer></script>
 	<script src="{{ url_for('static', filename='js/window.js') }}" defer></script>
 	<script src="{{ url_for('static', filename='js/view_volume.js') }}" defer></script>
 {% endblock %}
@@ -35,6 +37,7 @@
 			<a href="" target="_blank"></a>
 		</td>
 		<td class="source-column"></td>
+		<td class="score-column"></td>
 		<td class="size-column"></td>
 		<td class="search-action-column action-list" aria-label="Actions">
 			{{ icon_button('', "Download", "download.svg") }}
@@ -155,6 +158,10 @@
 					</td>
 				</tr>
 				<tr>
+					<th><label for="quality-profile-input">Profile</label></th>
+					<td><select id="quality-profile-input" required></select></td>
+				</tr>
+				<tr>
 					<th><label for="volumefolder-input">Volume Folder</label></th>
 					<td>
 						<input type="text" id="volumefolder-input">
@@ -177,6 +184,7 @@
 					</td>
 				</tr>
 			</table>
+			<p id="edit-volume-error" role="alert" hidden>Could not save changes. Check that the selected profile and folder still exist.</p>
 		</form>
 	{% endset %}
 	{% set edit_submit %}
@@ -204,13 +212,14 @@
 	{{ window(True, "rename-window", "Rename volume files", rename_content, rename_submit) }}
 
 	{% set manual_search_content %}
-		<p id="searching-message">Searching...</p>
+		<p id="searching-message" role="status">Starting search…</p>
 		<table id="search-result-table" class="icon-text-color">
 			<thead>
 				<tr>
 					<th class="match-column">Match</th>
 					<th>Title</th>
 					<th class="source-column">Source</th>
+					<th class="score-column">Score</th>
 					<th class="size-column">Size</th>
 					<th class="search-action-column">Action</th>
 				</tr>
@@ -282,6 +291,7 @@
 		</table>
 	{% endset %}
 	{% set manage_issues_submit %}
+		<button id="delete-managed-files" type="button" class="error" disabled>Delete Selected Files</button>
 		<button id="show-issue-match" type="button">Set Match</button>
 		<button id="submit-manage-issues" type="submit">Save</button>
 	{% endset %}
@@ -385,6 +395,12 @@
 					"Preview Convert"
 				) }}
 				{{ icon_button(
+					"import-files-button",
+					"Upload and review CBZ or CBR files for this comic",
+					"upload.svg",
+					"Import Files"
+				) }}
+				{{ icon_button(
 					"manage-button",
 					"Change the mapping of files to issues or the volume",
 					"manage_files.svg",
@@ -410,7 +426,29 @@
 				) }}
 			</div>
 		</section>
+		<input id="import-files-input" type="file" accept=".cbz,.cbr" multiple hidden
+			data-max-files="{{ upload_max_files }}" data-max-bytes="{{ upload_max_bytes }}" data-max-gib="{{ upload_max_gib }}">
+		<dialog class="queue-dialog" id="comic-upload" aria-labelledby="comic-upload-heading" aria-describedby="comic-upload-note">
+			<header><h2 id="comic-upload-heading">Upload Comics</h2></header>
+			<div class="queue-dialog-body">
+				<p id="comic-upload-phase" class="dialog-intro" role="status" autofocus tabindex="-1"></p>
+				<div class="comic-upload-meter" id="comic-upload-meter" hidden>
+					<progress id="comic-upload-progress" max="100" aria-label="Comic upload progress"></progress>
+					<span id="comic-upload-percent" aria-hidden="true"></span>
+				</div>
+				<p id="comic-upload-note"></p>
+			</div>
+			<form method="dialog" class="queue-dialog-footer" id="comic-upload-footer" hidden>
+				<button>Close</button>
+			</form>
+		</dialog>
+		{% include "import_review.html" %}
 		<div id="volume-content">
+			<p id="volume-auto-search-status" role="status" hidden></p>
+			<div id="scan-feedback" hidden>
+				<span id="scan-message" role="status"></span>
+				<button type="button" id="scan-review" hidden>Manage Issues</button>
+			</div>
 			<div class="volume-mobile-description-container">
 				<div class="volume-info">
 					<img src="" alt="">

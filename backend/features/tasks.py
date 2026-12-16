@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from threading import RLock
 from time import sleep, time
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Type, TypeVar, Union
+from uuid import uuid4
 
 from backend.base.custom_exceptions import (InvalidKeyValue,
                                             TaskNotDeletable, TaskNotFound)
@@ -12,12 +14,14 @@ from backend.base.definitions import QueuedTaskData, Task
 from backend.base.helpers import Singleton, get_schedules_next_run
 from backend.base.logging import LOGGER
 from backend.features.download_queue import DownloadHandler
+from backend.features.queue_recovery import queue_paused, require_running_queue
+from backend.features.library_health import maintain_library
 from backend.features.search_discover import discover_downloads
 from backend.features.search_full import auto_search
 from backend.implementations.conversion import mass_convert
 from backend.implementations.naming import mass_rename
 from backend.implementations.volumes import Volume, refresh_and_scan
-from backend.internals.db import get_db
+from backend.internals.db import commit, get_db
 from backend.internals.db_backup_import import backup_database
 from backend.internals.server import (Server, TaskAddedEvent, TaskEndedEvent,
                                       TaskStatusEvent, WebSocket)
@@ -45,8 +49,13 @@ TaskType = TypeVar(
 class TaskHandler(metaclass=Singleton):
     tasks: Dict[str, Type[Task]] = {}
 
-    queue: List[QueuedTaskData] = []
-    task_interval_waiter: Union[Timer, None] = None
+    def __init__(self) -> None:
+        self.queue: List[QueuedTaskData] = []
+        self.task_interval_waiter: Union[Timer, None] = None
+        self._queue_lock = RLock()
+        self._next_id = 1
+        self._stopping = False
+        self._maintenance_results = {}
 
     @classmethod
     def register_task(cls, identifier: str):
@@ -92,7 +101,7 @@ class TaskHandler(metaclass=Singleton):
         except KeyError:
             raise TaskNotFound(identifier)
 
-    def __run_task(self, task: Task) -> None:
+    def __run_task(self, task_id: int, task: Task) -> None:
         """Run a task.
 
         Args:
@@ -101,37 +110,97 @@ class TaskHandler(metaclass=Singleton):
         LOGGER.debug(f'Running task {task.display_title}')
 
         socket = WebSocket()
+        token = uuid4().hex
+        recorded = False
+        outcome = 'completed'
         try:
-            result = task.run()
-            cursor = get_db()
-
-            # Note in history
-            cursor.execute(
-                "INSERT INTO task_history VALUES (?,?,?);",
-                (task.action, task.display_title, round(time()))
+            get_db().execute(
+                "INSERT INTO task_history (task_name, display_title, run_at, outcome, run_token) "
+                "VALUES (?, ?, ?, 'running', ?)",
+                (task.action, task.display_title, round(time()), token)
             )
-
+            commit()
+            recorded = True
+            result = task.run()
             if not task.stop:
                 if isinstance(task, DownloadTask) and result:
-                    DownloadHandler().add_multiple(
-                        (link, indexer_id, volume_id, issue_id, False)
-                        for link, indexer_id, volume_id, issue_id in result
-                    )
+                    commit()
+                    total = len(result)
+                    search = isinstance(task, AutoSearchTask)
+                    if not search:
+                        task.message = f'{task.display_title}: Queuing {total} selected releases'
+                        socket.emit(TaskStatusEvent(task.message))
 
-                LOGGER.info(f'Finished task {task.display_title}')
+                    def entries():
+                        for number, (link, indexer_id, volume_id, issue_id, *mode) in enumerate(result, 1):
+                            if task.stop:
+                                break
+                            if isinstance(task, AutoSearchTask):
+                                task.report(f'Queuing release {number} of {total}')
+                            yield (link, indexer_id, volume_id, issue_id, False, *mode)
+
+                    if isinstance(task, AutoSearchTask):
+                        skipped = 0
+
+                        def note_skip():
+                            nonlocal skipped
+                            skipped += 1
+
+                        failures = DownloadHandler().add_multiple(entries(), on_skip=note_skip)
+                        if failures:
+                            outcome = 'partial'
+                        if not task.stop:
+                            queued = total - failures - skipped
+                            task.search_summary = f'{task.search_target} — Queued {queued} of {total} selected releases'
+                            if skipped:
+                                task.search_summary += f' · {skipped} skipped'
+                            if failures:
+                                task.search_summary += f' · {failures} could not be queued'
+                    elif (failures := DownloadHandler().add_multiple(entries())):
+                        outcome = 'partial'
+                        task.message = (
+                            f'{task.display_title}: Could not queue {failures} of '
+                            f'{len(result)} selected releases. Check the logs for details.'
+                        )
+                        socket.emit(TaskStatusEvent(task.message))
+                        sleep(4)
+
+                if isinstance(task, AutoSearchTask) and not task.stop and not result:
+                    task.search_summary = task.message
 
         except Exception:
+            outcome = 'failed'
+            get_db().connection.rollback()
             LOGGER.exception(
                 'An error occured while trying to run a task: ')
-            task.message = 'AN ERROR OCCURED'
+            if isinstance(task, AutoSearchTask):
+                task.search_summary = f'{task.search_target} — Auto Search stopped unexpectedly. Check the logs.'
+                task.message = task.search_summary
+            else:
+                task.message = 'AN ERROR OCCURED'
             socket.emit(TaskStatusEvent(task.message))
             sleep(1.5)
 
         finally:
-            if not task.stop:
-                socket.emit(TaskEndedEvent(task))
-                self.queue.pop(0)
-                self._process_queue()
+            if recorded:
+                try:
+                    get_db().execute(
+                        'UPDATE task_history SET outcome = ?, finished_at = ? WHERE run_token = ?',
+                        ('interrupted' if task.stop and outcome != 'failed' else outcome,
+                         round(time()), token)
+                    )
+                    commit()
+                except Exception:
+                    get_db().connection.rollback()
+                    LOGGER.exception('Could not save task run outcome')
+            with self._queue_lock:
+                self._remember_maintenance(task)
+                self.queue.remove(self.__get_raw_entry(task_id))
+                try:
+                    if not self._stopping:
+                        socket.emit(TaskEndedEvent(task))
+                finally:
+                    self._process_queue()
 
         return
 
@@ -141,14 +210,18 @@ class TaskHandler(metaclass=Singleton):
         it isn't already running, start the task. This can safely be called
         multiple times while a task is going or while there is nothing in the queue.
         """
-        if not self.queue:
-            return
-
-        first_entry = self.queue[0]
-        if not first_entry['thread'].is_alive():
-            first_entry['thread'].start()
-
-        return
+        with self._queue_lock:
+            if self._stopping:
+                return
+            # Each lane is FIFO. Keep library jobs serialized with each other,
+            # but never put them behind indexer or download-provider requests.
+            seen = set()
+            for entry in self.queue:
+                lane = isinstance(entry['task'], DownloadTask)
+                if lane not in seen:
+                    seen.add(lane)
+                    if not entry['thread'].is_alive():
+                        entry['thread'].start()
 
     def add(self, task: Task) -> int:
         """Add a task to the queue.
@@ -157,24 +230,35 @@ class TaskHandler(metaclass=Singleton):
             task (Task): The task to add to the queue.
 
         Returns:
-            int: The ID of the entry in the queue.
+            int: The ID of the entry in the queue, reused for an identical Auto Search.
         """
+        require_running_queue()
         LOGGER.debug(f'Adding task to queue: {task.display_title}')
-        id = self.queue[-1]['id'] + 1 if self.queue else 1
-        task_data: QueuedTaskData = {
-            'id': id,
-            'task': task,
-            'thread': Server().get_db_thread(
-                target=self.__run_task,
-                name=f"TaskThread-{id}",
-                args=(task,)
-            )
-        }
-        self.queue.append(task_data)
-        LOGGER.info(f'Added task: {task.display_title} ({id})')
-        WebSocket().emit(TaskAddedEvent(task))
-        self._process_queue()
-        return id
+        with self._queue_lock:
+            if isinstance(task, AutoSearchTask):
+                for entry in self.queue:
+                    queued = entry['task']
+                    if (queued.action == task.action
+                            and queued.volume_id == task.volume_id
+                            and queued.issue_id == task.issue_id):
+                        return entry['id']
+            task_id = self._next_id
+            self._next_id += 1
+            self.queue.append({
+                'id': task_id,
+                'task': task,
+                'thread': Server().get_db_thread(
+                    target=self.__run_task,
+                    name=f"TaskThread-{task_id}",
+                    args=(task_id, task)
+                )
+            })
+            LOGGER.info(f'Added task: {task.display_title} ({task_id})')
+            try:
+                WebSocket().emit(TaskAddedEvent(task))
+            finally:
+                self._process_queue()
+            return task_id
 
     @staticmethod
     def task_for_volume_running(volume_id: int) -> bool:
@@ -186,14 +270,10 @@ class TaskHandler(metaclass=Singleton):
         Returns:
             bool: Whether or not a task is in the queue targeting the volume.
         """
-        return any(
-            t
-            for t in TaskHandler.queue
-            if (
-                isinstance(t['task'], LibraryTask)
-                or t['task'].volume_id == volume_id
-            )
-        )
+        handler = TaskHandler()
+        with handler._queue_lock:
+            return any(isinstance(t['task'], LibraryTask) or t['task'].volume_id == volume_id
+                       for t in handler.queue)
 
     def __check_intervals(self) -> None:
         "Check if any interval task needs to be run and add to queue if so"
@@ -226,18 +306,22 @@ class TaskHandler(metaclass=Singleton):
 
     def handle_intervals(self) -> None:
         "Find next time an interval task needs to be run"
+        if queue_paused():
+            return
         next_run: int = get_db().execute(
             "SELECT MIN(next_run) FROM task_intervals"
         ).fetchone()[0]
         timedelta = next_run - round(time()) + 1
         LOGGER.debug(f'Next interval task is in {timedelta} seconds')
 
-        self.task_interval_waiter = Server().get_db_timer_thread(
-            interval=timedelta,
-            target=self.__check_intervals,
-            name="TaskIntervalThread"
-        )
-        self.task_interval_waiter.start()
+        with self._queue_lock:
+            if not self._stopping:
+                self.task_interval_waiter = Server().get_db_timer_thread(
+                    interval=timedelta,
+                    target=self.__check_intervals,
+                    name="TaskIntervalThread"
+                )
+                self.task_interval_waiter.start()
         return
 
     def update_task_schedule(self, task_identifier: str, schedule: str) -> None:
@@ -276,12 +360,16 @@ class TaskHandler(metaclass=Singleton):
         "Stop the task handler"
         LOGGER.debug('Stopping task thread')
 
-        if self.task_interval_waiter:
-            self.task_interval_waiter.cancel()
-
-        if self.queue:
-            self.queue[0]['task'].stop = True
-            self.queue[0]['thread'].join()
+        with self._queue_lock:
+            self._stopping = True
+            if self.task_interval_waiter:
+                self.task_interval_waiter.cancel()
+            active = [entry for entry in self.queue if entry['thread'].is_alive()]
+            self.queue[:] = active
+            for entry in active:
+                entry['task'].stop = True
+        for entry in active:
+            entry['thread'].join()
 
         return
 
@@ -310,7 +398,8 @@ class TaskHandler(metaclass=Singleton):
         Returns:
             List[Dict[str, Any]]: A list with all tasks in the queue.
         """
-        return [self.__format_entry(t) for t in self.queue]
+        with self._queue_lock:
+            return [self.__format_entry(t) for t in self.queue]
 
     def get_one(self, task_id: int) -> Dict[str, Any]:
         """Get one task from the queue based on its ID.
@@ -324,7 +413,22 @@ class TaskHandler(metaclass=Singleton):
         Returns:
             Dict[str, Any]: The info of the task in the queue.
         """
-        return self.__format_entry(self.__get_raw_entry(task_id))
+        with self._queue_lock:
+            return self.__format_entry(self.__get_raw_entry(task_id))
+
+    def _remember_maintenance(self, task):
+        if isinstance(task, LibraryMaintenance):
+            self._maintenance_results[task.job_id] = task.snapshot()
+            if len(self._maintenance_results) > 50:
+                del self._maintenance_results[next(iter(self._maintenance_results))]
+
+    def get_maintenance_result(self, job_id):
+        with self._queue_lock:
+            for entry in self.queue:
+                task = entry['task']
+                if isinstance(task, LibraryMaintenance) and task.job_id == job_id:
+                    return task.snapshot()
+            return self._maintenance_results.get(job_id)
 
     def __get_raw_entry(self, task_id: int) -> QueuedTaskData:
         """Get the raw entry from the queue based on its ID.
@@ -353,19 +457,16 @@ class TaskHandler(metaclass=Singleton):
             TaskNotDeletable: The task is not allowed to be deleted from the queue.
             TaskNotFound: The id doesn't map to any task in the queue.
         """
-        # Get task and check if id exists
-        # Raises TaskNotFound if the id isn't found
-        task = self.__get_raw_entry(task_id)
-
-        # Check if task is allowed to be deleted
-        if self.queue[0] == task:
-            raise TaskNotDeletable(task_id)
-
-        task['task'].stop = True
-        task['thread'].join()
-        self.queue.remove(task)
-        LOGGER.info(f'Removed task: {task["task"].display_title} ({task_id})')
-        WebSocket().emit(TaskEndedEvent(task['task']))
+        with self._queue_lock:
+            task = self.__get_raw_entry(task_id)
+            if task['thread'].is_alive():
+                raise TaskNotDeletable(task_id)
+            if isinstance(task['task'], LibraryMaintenance):
+                task['task'].cancel()
+                self._remember_maintenance(task['task'])
+            self.queue.remove(task)
+            LOGGER.info(f'Removed task: {task["task"].display_title} ({task_id})')
+            WebSocket().emit(TaskEndedEvent(task['task']))
         return
 
     def get_task_planning(self) -> List[Dict[str, Any]]:
@@ -377,16 +478,14 @@ class TaskHandler(metaclass=Singleton):
         tasks = get_db().execute(
             """
             SELECT
-                i.task_name, schedule, next_run, run_at AS last_run
+                i.task_name, schedule, next_run, h.run_at AS last_run,
+                h.outcome AS last_outcome, h.finished_at AS last_finished_at
             FROM task_intervals i
-            LEFT JOIN (
-                SELECT
-                    task_name,
-                    MAX(run_at) AS run_at
-                FROM task_history
-                GROUP BY task_name
-            ) h
-            ON i.task_name = h.task_name
+            LEFT JOIN task_history h ON h.rowid = (
+                SELECT prior.rowid FROM task_history prior
+                WHERE prior.task_name = i.task_name
+                ORDER BY prior.run_at DESC, prior.rowid DESC LIMIT 1
+            )
             ORDER BY i.task_name;
             """
         ).fetchalldict()
@@ -427,9 +526,9 @@ def get_task_history(offset: int = 0) -> List[dict]:
     result = get_db().execute(
         """
         SELECT
-            task_name, display_title, run_at
+            task_name, display_title, run_at, outcome, finished_at
         FROM task_history
-        ORDER BY run_at DESC
+        ORDER BY run_at DESC, rowid DESC
         LIMIT 50
         OFFSET ?;
         """,
@@ -441,7 +540,7 @@ def get_task_history(offset: int = 0) -> List[dict]:
 def delete_task_history() -> None:
     "Delete the complete task history"
     LOGGER.info(f'Deleting task history')
-    get_db().execute("DELETE FROM task_history;")
+    get_db().execute("DELETE FROM task_history WHERE outcome IS NULL OR outcome <> 'running';")
     return
 
 
@@ -463,9 +562,18 @@ class DownloadTask(Task):
         ...
 
 
+class AutoSearchTask(DownloadTask):
+    search_target = 'Auto Search'
+    search_summary: Union[str, None] = None
+
+    def report(self, stage: str) -> None:
+        self.message = f'{self.search_target} — {stage}'
+        WebSocket().emit(TaskStatusEvent(self.message))
+
+
 # region Issue tasks
 @TaskHandler.register_task('auto_search_issue')
-class AutoSearchIssue(DownloadTask):
+class AutoSearchIssue(AutoSearchTask):
     "Do an automatic search for an issue"
 
     stop = False
@@ -495,11 +603,11 @@ class AutoSearchIssue(DownloadTask):
         volume = Volume(self._volume_id)
         volume_title = volume.vd.title
         issue_number = volume.get_issue(self._issue_id).get_data().issue_number
-        self.message = f'Searching for {volume_title} #{issue_number}'
-        WebSocket().emit(TaskStatusEvent(self.message))
+        self.search_target = f'{volume_title} #{issue_number}'
+        self.report('Checking whether this issue needs a search…')
 
         # Get search results and download them
-        results = auto_search(self._volume_id, self._issue_id)
+        results = auto_search(self._volume_id, self._issue_id, include_usenet=True, progress=self.report)
         downloads: List[Tuple[str, int, int, Union[int, None]]] = [
             (result['link'], result["indexer_id"], self._volume_id, self._issue_id)
             for result in results
@@ -616,7 +724,7 @@ class MassConvertIssue(Task):
 
 # region Volume tasks
 @TaskHandler.register_task('auto_search')
-class AutoSearchVolume(DownloadTask):
+class AutoSearchVolume(AutoSearchTask):
     "Do an automatic search for a volume"
 
     stop = False
@@ -641,14 +749,14 @@ class AutoSearchVolume(DownloadTask):
         return
 
     def run(self):
-        volume_title = Volume(self._volume_id).vd.title
-        self.message = f'Searching for {volume_title}'
-        WebSocket().emit(TaskStatusEvent(self.message))
+        self.search_target = Volume(self._volume_id).vd.title
+        self.report('Checking for missing monitored issues…')
 
         # Get search results and download them
-        results = auto_search(self._volume_id)
+        results = auto_search(self._volume_id, include_usenet=True, progress=self.report)
         downloads: List[Tuple[str, int, int, Union[int, None]]] = [
-            (result["link"], result["indexer_id"], self._volume_id, None)
+            (result["link"], result["indexer_id"], self._volume_id, None,
+             *((True,) if result.get('_members_only') else ()))
             for result in results
         ]
         return downloads
@@ -661,6 +769,7 @@ class RefreshAndScanVolume(Task):
     stop = False
     message = ''
     display_title = 'Refresh And Scan'
+    scan_summary = None
 
     @property
     def volume_id(self) -> int:
@@ -685,10 +794,9 @@ class RefreshAndScanVolume(Task):
         WebSocket().emit(TaskStatusEvent(self.message))
 
         try:
-            refresh_and_scan(self._volume_id, update_websocket=True)
+            self.scan_summary = refresh_and_scan(self._volume_id, update_websocket=True)
         except InvalidKeyValue:
-            # API key invalid
-            pass
+            self.scan_summary = {'error': 'Check the Comic Vine API key in Settings.'}
 
         return
 
@@ -789,6 +897,88 @@ class MassConvertVolume(Task):
 
 
 # region Library tasks
+@TaskHandler.register_task('library_maintenance')
+class LibraryMaintenance(Task):
+    stop = False
+    message = ''
+    display_title = 'Library Health'
+
+    @property
+    def volume_id(self) -> None:
+        return None
+
+    @property
+    def issue_id(self) -> None:
+        return None
+
+    def __init__(self, action, selection, track_metadata=False):
+        self.operation = action
+        self.track_metadata = track_metadata
+        if track_metadata:
+            self.display_title = 'Metadata tagging'
+        self.selection = selection
+        self.job_id = uuid4().hex
+        self.state = 'queued'
+        self.results = []
+        self._result_lock = RLock()
+
+    def snapshot(self):
+        with self._result_lock:
+            # Avoid retransmitting an ever-growing list on every progress poll.
+            return dict(state=self.state, total=len(self.selection), processed=len(self.results),
+                        results=[] if self.state in ('queued', 'running') else self.results.copy())
+
+    def cancel(self):
+        self.state = 'cancelled'
+        if self.track_metadata:
+            from backend.features.metadata_progress import set_state
+            set_state(self.job_id, self.state, 'The queued run was cancelled.')
+
+    def run(self):
+        from backend.features.metadata_progress import add_result, set_state
+        with self._result_lock:
+            self.state = 'running'
+        reason = ''
+        recent_errors = []
+        try:
+            if self.track_metadata:
+                set_state(self.job_id, 'running')
+            if self.operation == 'comic-info':
+                from backend.features.comic_metadata_bulk import maintain_comic_metadata
+                results = maintain_comic_metadata(self.selection)
+            else:
+                results = maintain_library(self.operation, self.selection)
+            for result in results:
+                if self.track_metadata:
+                    add_result(self.job_id, result)
+                with self._result_lock:
+                    self.results.append(result)
+                    self.message = f'{self.display_title}: processed {len(self.results)} of {len(self.selection)} selected files.'
+                if self.track_metadata and result['status'] != 'held':
+                    recent_errors.append(result['status'] != 'updated')
+                    if result['status'] == 'updated' and result['message']:
+                        reason = result['message']
+                    elif sum(recent_errors) >= 5:
+                        reason = 'Safety stop: several files failed or changed after review. Review the results before retrying.'
+                    if len(recent_errors) == 100:
+                        recent_errors.clear()
+                    if reason:
+                        break
+                if self.stop:
+                    reason = 'The run was interrupted before all selected files were processed.'
+                    break
+        except Exception:
+            with self._result_lock:
+                self.state = 'interrupted'
+            if self.track_metadata:
+                set_state(self.job_id, self.state, 'The run stopped unexpectedly. Check the application log.')
+            raise
+        with self._result_lock:
+            self.state = 'finished' if not reason and len(self.results) == len(self.selection) else 'interrupted'
+        if self.track_metadata:
+            set_state(self.job_id, self.state, reason)
+
+
 @TaskHandler.register_task('update_all')
 class UpdateAll(LibraryTask):
     "Trigger a refresh and scan for each volume in the library"

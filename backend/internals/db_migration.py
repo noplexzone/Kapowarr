@@ -1359,3 +1359,19 @@ def _migrate_sab_target_issue() -> None:
     cursor = get_db()
     if not any(row[1] == 'sab_target_issue_id' for row in cursor.execute('PRAGMA table_info(download_queue);')):
         cursor.execute('ALTER TABLE download_queue ADD COLUMN sab_target_issue_id INTEGER;')
+
+
+@DatabaseMigrationHandler.register_handler(57)
+def _migrate_profile_download_order() -> None:
+    cursor = get_db()
+    if not any(row[1] == 'download_order' for row in cursor.execute('PRAGMA table_info(quality_profiles);')):
+        cursor.execute('ALTER TABLE quality_profiles ADD COLUMN download_order TEXT;')
+
+
+@DatabaseMigrationHandler.register_handler(58)
+def _migrate_task_outcomes() -> None:
+    cursor = get_db()
+    columns = {row[1] for row in cursor.execute('PRAGMA table_info(task_history);')}
+    for name, kind in (('outcome', 'TEXT'), ('finished_at', 'INTEGER'), ('run_token', 'TEXT')):
+        if name not in columns:
+            cursor.execute(f'ALTER TABLE task_history ADD COLUMN {name} {kind};')

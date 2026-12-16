@@ -152,8 +152,9 @@
 					<th><label for="theme-input">Theme</label></th>
 					<td>
 						<select id="theme-input">
-							<option value="light">Light</option>
-							<option value="dark">Dark</option>
+							{% for id, name in themes.items() %}
+								<option value="{{ id }}">{{ name }}</option>
+							{% endfor %}
 						</select>
 					</td>
 				</tr>

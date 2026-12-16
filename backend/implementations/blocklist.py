@@ -12,17 +12,19 @@ from backend.internals.db import get_db
 
 
 # region Get
-def get_blocklist(offset: int = 0) -> List[BlocklistEntry]:
+def get_blocklist(offset: int = 0, search: str = '') -> List[BlocklistEntry]:
     """Get the blocklist entries in blocks of 50.
 
     Args:
         offset (int, optional): The offset of the list.
             The higher the number, the deeper into the list you go.
             Defaults to 0.
+        search: Literal substring of the release, series, link, or service.
 
     Returns:
         List[BlocklistEntry]: A list of the current entries in the blocklist.
     """
+    search = search.strip().lower()
     entries = get_db().execute("""
         SELECT
             id, volume_id, issue_id,
@@ -30,11 +32,19 @@ def get_blocklist(offset: int = 0) -> List[BlocklistEntry]:
             download_link, download_service,
             reason, added_at
         FROM blocklist
+        WHERE ? = '' OR EXISTS (
+            SELECT 1 FROM volumes v
+            WHERE v.id = blocklist.volume_id AND instr(lower(v.title), ?) > 0
+        ) OR instr(lower(web_title), ?) > 0
+          OR instr(lower(web_sub_title), ?) > 0
+          OR instr(lower(web_link), ?) > 0
+          OR instr(lower(download_link), ?) > 0
+          OR instr(lower(download_service), ?) > 0
         ORDER BY id DESC
         LIMIT 50
         OFFSET ?;
         """,
-        (offset * 50,)
+        (search,) * 7 + (offset * 50,)
     ).fetchalldict()
 
     result = [

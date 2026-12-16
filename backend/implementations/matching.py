@@ -13,8 +13,8 @@ from re import IGNORECASE, compile
 from typing import TYPE_CHECKING, Dict, List, Mapping, Tuple, Union
 
 from backend.base.definitions import IssueData, SpecialVersion, VolumeMetadata
-from backend.base.file_extraction import special_version_regex
-from backend.base.helpers import force_range, fully_normalise_string
+from backend.base.file_extraction import extract_filename_data, special_version_regex
+from backend.base.helpers import extract_year_from_date, force_range, fully_normalise_string
 from backend.implementations.blocklist import blocklist_contains
 
 if TYPE_CHECKING:
@@ -24,6 +24,10 @@ if TYPE_CHECKING:
 clean_title_regex = compile(
     r'((?<=annual)s|/|\-|–|\+|,|\.|\!|:|\bthe\s|\band\b|&|’|\'|\"|\bone[\-\s]?shot\b|\bhard[\-\s]?cover\b|\bomnibus\b|\btpb\b)'
 )
+
+
+def title_match_key(title: str) -> str:
+    return clean_title_regex.sub('', fully_normalise_string(title).lower()).replace(' ', '')
 
 
 def match_title(
@@ -43,15 +47,8 @@ def match_title(
     Returns:
         bool: Whether the titles match.
     """
-    clean_reference_title = clean_title_regex.sub(
-        '',
-        fully_normalise_string(title1).lower()
-    ).replace(' ', '')
-
-    clean_title = clean_title_regex.sub(
-        '',
-        fully_normalise_string(title2).lower()
-    ).replace(' ', '')
+    clean_reference_title = title_match_key(title1)
+    clean_title = title_match_key(title2)
 
     if allow_contains:
         return clean_title in clean_reference_title
@@ -71,6 +68,41 @@ def match_release_title(title: str, alt_title: Union[str, None], series: str, an
             annual_suffix.sub('', reference), annual_suffix.sub('', series)))
         for reference in (title, alt_title) if reference
     )
+
+
+def run_release_alias(volume: VolumeData) -> Union[str, None]:
+    if (volume.special_version == SpecialVersion.ONE_SHOT and volume.year == 2004
+            and match_title(volume.title, 'Punisher 2099')):
+        return 'Marvel Knights 2099 Punisher'
+    return volume.alt_title
+
+
+def match_run_release_title(volume: VolumeData, release: FilenameData) -> bool:
+    if match_release_title(volume.title, run_release_alias(volume), release['series'], release['annual']):
+        return True
+
+    # Marvel published the 1997 run's #-1 flashback as Ka-Zar: Sibling Rivalry.
+    # Do not make the subtitle an alias for regular issues or other editions.
+    return (release['issue_number'] == -1.0 and release['year'] == 1997
+            and release['special_version'] is None and not release['annual']
+            and release['volume_number'] in (None, 3)
+            and match_title('Ka-Zar: Sibling Rivalry', release['series'])
+            and volume.special_version == SpecialVersion.NORMAL and volume.year == 1997
+            and volume.volume_number == 3 and match_title('Ka-Zar', volume.title)
+            and volume.comicvine_id == 6006)
+
+
+def parse_run_release(name: str, volume: VolumeData) -> FilenameData:
+    """Reparse an issue.year suffix only when the target title and year corroborate it."""
+    if volume.year:
+        suffix = compile(rf'\.(\d{{1,4}})\.{volume.year}(?=$|[.\s(\[])')
+        for candidate in suffix.finditer(name):
+            series = name[:candidate.start()]
+            if match_release_title(volume.title, run_release_alias(volume), series,
+                                   'annual' in volume.title.lower()):
+                name = f'{series} #{candidate[1]} ({volume.year}){name[candidate.end():]}'
+                break
+    return extract_filename_data(name, assume_volume_number=False, fix_year=True)
 
 
 def match_year(
@@ -403,6 +435,14 @@ def download_group_filter(
     return is_match
 
 
+def same_number_issue_for_year(issues: List[IssueData], year: Union[int, None]) -> Union[IssueData, None]:
+    """Resolve a repeated number only with an exact, unique catalog year."""
+    years = [extract_year_from_date(issue.date) for issue in issues]
+    if year is None or None in years or years.count(year) != 1:
+        return None
+    return issues[years.index(year)]
+
+
 def check_search_result_match(
     result: SearchResultData,
     volume_data: VolumeData,
@@ -435,7 +475,7 @@ def check_search_result_match(
     if result['annual'] != ('annual' in volume_data.title.lower()):
         return {'match': False, 'match_issue': 'Annual conflict'}
 
-    if not match_release_title(volume_data.title, volume_data.alt_title, result['series'], result['annual']):
+    if not match_run_release_title(volume_data, result):
         return {'match': False, 'match_issue': "Titles don't match"}
 
     if not match_volume_number(
@@ -466,12 +506,34 @@ def check_search_result_match(
     else:
         issue_number = float('-inf')
 
-    if not match_year(
-        volume_data.year,
-        result['year'],
-        number_to_year.get(force_range(issue_number)[-1]),
-        conservative=True
+    issue_start, issue_end = force_range(issue_number)
+    issue_year = number_to_year.get(issue_end)
+    release_year = result['year']
+    if (
+        volume_data.special_version == SpecialVersion.NORMAL
+        and result['special_version'] is None
+        and result['issue_number'] == issue_end == issue_start
+        and issue_end in number_to_year
+        and issue_year is None
     ):
+        # Only a standalone issue can use this fallback. Look at the immediately
+        # preceding two numbered issues, never at other runs of the same title.
+        previous = next((year for n in (issue_end - 1, issue_end - 2)
+                         if (year := number_to_year.get(n)) is not None), None)
+        following = next((year for n in (issue_end + 1, issue_end + 2)
+                          if (year := number_to_year.get(n)) is not None), None)
+        year_matches = (
+            # Accept the explicit start year, not an adjacent-year guess, when
+            # the catalog has no date for this numbered issue.
+            not result['annual'] and release_year is not None and release_year == volume_data.year
+            and previous in (None, release_year) and following in (None, release_year)
+        ) or previous is not None and release_year is not None and (
+            release_year == previous if following is None else
+            previous <= release_year <= following <= previous + 1
+        )
+    else:
+        year_matches = match_year(volume_data.year, release_year, issue_year, conservative=True)
+    if not year_matches:
         return {'match': False, 'match_issue': "Year doesn't match"}
 
     if volume_data.special_version in (

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import date
 from os import listdir
 from os.path import basename, join
+from sqlite3 import OperationalError, SQLITE_BUSY, SQLITE_LOCKED
 from threading import Lock
 from time import sleep
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Tuple, Union
 
 from typing_extensions import assert_never
 
@@ -25,10 +27,14 @@ from backend.base.definitions import (BlocklistReason, BrokenClientReason, Const
 from backend.base.files import create_folder, delete_file_folder
 from backend.base.helpers import CommaList, Singleton
 from backend.base.logging import LOGGER
-from backend.features.completed_usenet import CompletedImportBlocked, import_completed_sab
+from backend.features.bundle_import import auto_import_bundle, recover_bundle_imports
+from backend.features.completed_usenet import (CompletedImportBlocked, CompletedImportBusy, CompletedImportCorrupt,
+                                              archive_sab_history, completed_sab_cover, import_completed_sab,
+                                              review_completed_sab, stage_completed_sab)
 from backend.features.post_processing import (PostProcessingContext, PostProcessor,
                                               PostProcessorTorrentsComplete,
                                               PostProcessorTorrentsCopy)
+from backend.features.queue_recovery import require_running_queue
 from backend.implementations.blocklist import add_to_blocklist, blocklist_contains
 from backend.implementations.download_client_manager import DownloadClients
 from backend.implementations.download_clients.SABnzbd import SABnzbdDownload
@@ -153,7 +159,7 @@ class DownloadHandler(metaclass=Singleton):
         commit()
         self.queue.append(download)
         WebSocket().emit(AddedToQueueEvent(download))
-        if download.state not in (DownloadState.NEEDS_IMPORT_STATE, DownloadState.FAILED_STATE):
+        if download.state != DownloadState.NEEDS_IMPORT_STATE:
             thread = Server().get_db_thread(
                 target=self.__poll_sab_job, args=(download,),
                 name=f'SABnzbdTracking-{download.id}'
@@ -163,7 +169,8 @@ class DownloadHandler(metaclass=Singleton):
 
     def __poll_sab_job(self, download: SABnzbdDownload) -> None:
         while not download.sleep_event.is_set():
-            download.update_status()
+            if download.state != DownloadState.FAILED_STATE:
+                download.update_status()
             if download.sleep_event.is_set():
                 return
             if download.state == DownloadState.IMPORTING_STATE:
@@ -179,30 +186,52 @@ class DownloadHandler(metaclass=Singleton):
                     if status is not None and download.state == DownloadState.IMPORTING_STATE:
                         try:
                             self.__import_sab_locked(download, confirmed_status=status)
+                        except CompletedImportBusy:
+                            LOGGER.info('Database busy during SABnzbd import %s; retrying on next poll', download.id)
                         except CompletedImportBlocked as exc:
                             LOGGER.info(f'SABnzbd queue entry {download.id} needs import: {exc.message}')
-                        return
+                            return
+                        else:
+                            return
             if download.state == DownloadState.FAILED_STATE:
-                with self._usenet_import_lock:
-                    if not download.sleep_event.is_set():
-                        self.__record_sab_failure(download)
+                try:
+                    with self._usenet_import_lock:
+                        if download.sleep_event.is_set():
+                            return
+                        rejected = self.__reject_failed_sab(download)
+                except OperationalError as exc:
+                    if (getattr(exc, 'sqlite_errorcode', 0) & 0xff) not in (SQLITE_BUSY, SQLITE_LOCKED):
+                        raise
+                    LOGGER.info('Database busy recording SABnzbd failure %s; retrying', download.id)
+                    download.sleep_event.wait(Constants.EXTERNAL_CLIENT_UPDATE_INTERVAL)
+                    continue
+                if rejected:
+                    archive_sab_history(download)
+                    self._search_replacement(download)
                 return
             WebSocket().emit(QueueStatusEvent(download, warning_message=download.warning_message))
             download.sleep_event.wait(Constants.EXTERNAL_CLIENT_UPDATE_INTERVAL)
 
-    def __record_sab_failure(self, download: SABnzbdDownload) -> None:
+    def __reject_failed_sab(self, download: SABnzbdDownload) -> bool:
         message = download.failure_message or 'SABnzbd reported a failed download. Check SABnzbd History for details.'
-        # The queue marker and failure history commit together.
-        with get_db() as cursor:
-            changed = cursor.execute('''UPDATE download_queue SET failure_message=?
-                WHERE id=? AND client_type='sabnzbd' AND external_client_id=?
-                AND external_job_id=? AND failure_message IS NULL;''',
-                                     (message, download.id, download.external_client.id, download.external_id))
-            if not changed.rowcount:
-                return
-            PostProcessingContext(download).add_to_history(failure_message=message)
-        download.failure_message = message
-        WebSocket().emit(QueueStatusEvent(download, failure_message=message))
+        # Commit the block before the release can be grabbed again or history archived.
+        with self._usenet_grab_lock, get_db() as cursor:
+            removed = cursor.execute('''DELETE FROM download_queue WHERE id=? AND client_type='sabnzbd'
+                AND external_client_id=? AND external_job_id=? AND download_link=?
+                RETURNING failure_message;''',
+                (download.id, download.external_client.id, download.external_id, download.download_link)).fetchone()
+            if removed is None:
+                return False
+            add_to_blocklist(
+                web_link=None, web_title=download.title, web_sub_title=None,
+                download_link=download.download_link, download_service=DownloadService.USENET,
+                volume_id=download.volume_id, issue_id=download.issue_id, reason=BlocklistReason.DOWNLOAD_FAILED
+            )
+            if removed[0] is None:  # Older versions already recorded history for held failures.
+                PostProcessingContext(download).add_to_history(failure_message=message)
+        self.queue.remove(download)
+        WebSocket().emit(RemovedFromQueueEvent(download))
+        return True
 
     def __grab_usenet(self, indexer: NewznabIndexer, link: str, volume_id: int,
                      issue_id: Union[int, None], force_match: bool,
@@ -213,7 +242,7 @@ class DownloadHandler(metaclass=Singleton):
             release = find_release(volume_id, issue_id, indexer.id, link)
             if not release or not indexer.get_indexer_data()['enabled']:
                 raise EnqueuingDownloadFailure(EnqueuingDownloadFailureReason.LINK_BROKEN)
-            title, url, matched = release
+            title, url, matched, source_name = release
             if not matched and not (force_match or allow_unmatched):
                 raise EnqueuingDownloadFailure(EnqueuingDownloadFailureReason.NO_MATCHES)
             target = issue_id if issue_id is not None else target_issue_id
@@ -225,11 +254,9 @@ class DownloadHandler(metaclass=Singleton):
                 if issue.volume_id != volume_id:
                     raise InvalidKeyValue('target_issue_id', target)
                 covered = issue.calculated_issue_number
-                if force_match:
-                    matches = [row[0] for row in get_db().execute(
-                        'SELECT id FROM issues WHERE volume_id=? AND calculated_issue_number=?', (volume_id, covered))]
-                    if matches != [target]:
-                        raise InvalidKeyValue('target_issue_id', target)
+                if force_match and get_db().execute(
+                        'SELECT 1 FROM issues_files WHERE issue_id=? LIMIT 1', (target,)).fetchone():
+                    raise InvalidKeyValue('target_issue_id', target)
             existing = get_db().execute('SELECT id FROM download_queue WHERE client_type=? AND download_link=?;',
                                         (DownloadClientIdentifier.SABNZBD.value, link)).fetchone()
             if existing:
@@ -240,7 +267,7 @@ class DownloadHandler(metaclass=Singleton):
             nzb = indexer.fetch_nzb(url)
             job_id = client.add_nzb(nzb, title)
             download = SABnzbdDownload(link, volume_id, covered, DownloadService.USENET,
-                                      indexer.title, None, title, None,
+                                      source_name, None, title, None,
                                       forced_match=force_match, target_issue_id=target,
                                       external_client=client, external_id=job_id)
             self.__prepare_downloads_for_queue([download], forced_match=force_match)
@@ -253,7 +280,7 @@ class DownloadHandler(metaclass=Singleton):
         volume_id: int,
         issue_id: Union[int, None] = None,
         force_match: bool = False,
-        *, target_issue_id: Union[int, None] = None, allow_unmatched: bool = False
+        *, target_issue_id: Union[int, None] = None, allow_unmatched: bool = False, members_only: bool = False
     ) -> List[Dict[str, Any]]:
         """Add a download to the queue.
 
@@ -285,6 +312,7 @@ class DownloadHandler(metaclass=Singleton):
         Returns:
             List[Dict[str, Any]]: Queue entries that were added from the link.
         """
+        require_running_queue()
         indexer = IndexerClients.get_client(indexer_id)
         if target_issue_id is not None and (not force_match or issue_id is not None
                                             or indexer.download_type != DownloadType.USENET):
@@ -312,6 +340,9 @@ class DownloadHandler(metaclass=Singleton):
             volume_id, issue_id,
             force_match
         )
+
+        if members_only:
+            prepper.members_only = True
 
         try:
             downloads = prepper.get_downloads()
@@ -354,16 +385,29 @@ class DownloadHandler(metaclass=Singleton):
 
     def add_multiple(
         self,
-        add_args: Iterable[Tuple[str, int, int, Union[int, None], bool]]
-    ) -> None:
-        for entry in add_args:
+        add_args: Iterable[Tuple[str, int, int, Union[int, None], bool]],
+        *, on_skip: Union[Callable[[], None], None] = None
+    ) -> int:
+        """Attempt each selected release and return the number that failed."""
+        failures = 0
+        for selection, entry in enumerate(add_args, 1):
             try:
-                self.add(*entry)
-            except EnqueuingDownloadFailure:
-                pass
+                added = self.add(*entry[:5], members_only=True) if len(entry) == 6 else self.add(*entry)
+                if not added and on_skip:
+                    on_skip()
+            except (ClientNotWorking, EnqueuingDownloadFailure) as error:
+                _, indexer_id, volume_id, issue_id, _ = entry[:5]
+                failures += 1
+                LOGGER.warning(
+                    'Could not queue selection %d (volume %d, issue %s, indexer %d): %s',
+                    selection, volume_id, issue_id, indexer_id, error.reason.value
+                )
 
+            # Direct grabs and expected failures can write queue/blocklist rows.
+            # Release SQLite before sleeping or contacting the next provider.
+            commit()
             sleep(1.0)
-        return
+        return failures
 
     def __load_downloads(self) -> None:
         """
@@ -382,6 +426,8 @@ class DownloadHandler(metaclass=Singleton):
             FROM download_queue;
         """).fetchall()
 
+        recover_bundle_imports()
+        auto_import_bundle([row[0] for row in cursor.execute("SELECT id FROM bundle_imports WHERE reason=''")])
         if downloads:
             LOGGER.info('Loading downloads')
 
@@ -488,6 +534,7 @@ class DownloadHandler(metaclass=Singleton):
         Returns:
             Thread: The thread that is loading the downloads.
         """
+        require_running_queue()
         result = Server().get_db_thread(
             target=self.__load_downloads,
             name="DownloadImportThread"
@@ -728,28 +775,60 @@ class DownloadHandler(metaclass=Singleton):
         raise DownloadQueueEntryNotFound(download_id)
 
     # region Removing and stopping
-    def import_completed(self, download_id: int) -> None:
+    def _get_sab_import_hold(self, download_id: int) -> SABnzbdDownload:
+        download = self.get_one(download_id)
+        if not isinstance(download, SABnzbdDownload):
+            raise CompletedImportBlocked('This action only imports completed SABnzbd jobs.')
+        if download.state == DownloadState.FAILED_STATE:
+            raise CompletedImportBlocked('This download failed in SABnzbd and cannot be imported.')
+        if download.state == DownloadState.WARNING_STATE:
+            raise CompletedImportBlocked(download.warning_message or 'Resolve the warning in SABnzbd first.')
+        if download.state != DownloadState.NEEDS_IMPORT_STATE:
+            raise CompletedImportBlocked('Wait for SABnzbd to finish this download.')
+        return download
+
+    def review_completed(self, download_id: int) -> dict:
+        download = self._get_sab_import_hold(download_id)
+        return {**review_completed_sab(download), 'volume_id': download.volume_id, 'issue_id': download.issue_id}
+
+    def completed_review_cover(self, download_id: int, token: str):
+        return completed_sab_cover(self._get_sab_import_hold(download_id), token)
+
+    def stage_completed_review(self, download_id: int, token: str) -> str:
         if not self._usenet_import_lock.acquire(blocking=False):
             raise CompletedImportBlocked('Another import is running. Try again shortly.')
         try:
-            download = self.get_one(download_id)
-            if not isinstance(download, SABnzbdDownload):
-                raise CompletedImportBlocked('This action only imports completed SABnzbd jobs.')
-            if download.state == DownloadState.FAILED_STATE:
-                raise CompletedImportBlocked('This download failed in SABnzbd and cannot be imported.')
-            if download.state == DownloadState.WARNING_STATE:
-                raise CompletedImportBlocked(download.warning_message or 'Resolve the warning in SABnzbd first.')
-            if download.state != DownloadState.NEEDS_IMPORT_STATE:
-                raise CompletedImportBlocked('Wait for SABnzbd to finish this download.')
-            self.__import_sab_locked(download)
+            download = self._get_sab_import_hold(download_id)
+            group = stage_completed_sab(download, token)
+            self.queue.remove(download)
+            WebSocket().emit(RemovedFromQueueEvent(download))
+            archive_sab_history(download)
+            return group
+        finally:
+            self._usenet_import_lock.release()
+
+    def import_completed(self, download_id: int, selection: Union[Tuple[int, int, str], None] = None) -> None:
+        if not self._usenet_import_lock.acquire(blocking=False):
+            raise CompletedImportBlocked('Another import is running. Try again shortly.')
+        try:
+            download = self._get_sab_import_hold(download_id)
+            self.__import_sab_locked(download, selection=selection)
         finally:
             self._usenet_import_lock.release()
 
     def __import_sab_locked(self, download: SABnzbdDownload, *,
-                            confirmed_status: Union[Dict[str, Any], None] = None) -> None:
+                            confirmed_status: Union[Dict[str, Any], None] = None,
+                            selection: Union[Tuple[int, int, str], None] = None) -> None:
         try:
-            issue_id = import_completed_sab(download, confirmed_status=confirmed_status)
+            issue_id = import_completed_sab(download, confirmed_status=confirmed_status, selection=selection)
+        except CompletedImportBusy:
+            # Keep the job and source in their existing state. A manual hold
+            # remains retryable; the automatic poller continues polling.
+            raise
         except CompletedImportBlocked as exc:
+            if selection is None and isinstance(exc, CompletedImportCorrupt) and download.download_link.startswith('newznab:'):
+                self.__reject_corrupt_sab(download, exc)
+                return
             get_db().execute('''UPDATE download_queue SET needs_import=1, import_message=?
                 WHERE id=? AND client_type='sabnzbd' AND external_client_id=? AND external_job_id=?;''',
                              (exc.message, download.id, download.external_client.id, download.external_id))
@@ -760,9 +839,39 @@ class DownloadHandler(metaclass=Singleton):
             raise
         self.queue.remove(download)
         WebSocket().emit(RemovedFromQueueEvent(download))
-        WebSocket().emit(DownloadedStatusEvent(download.volume_id, downloaded_issues=[issue_id]))
+        WebSocket().emit(DownloadedStatusEvent(selection[0] if selection else download.volume_id, downloaded_issues=[issue_id]))
 
-    def remove(self, download_id: int, blocklist: bool = False) -> None:
+    def __reject_corrupt_sab(self, download: SABnzbdDownload, exc: CompletedImportCorrupt) -> None:
+        from backend.features.tasks import AutoSearchIssue, TaskHandler
+
+        # The import lock is already held. Serialize with grabs until the block is durable.
+        with self._usenet_grab_lock, get_db() as cursor:
+            changed = cursor.execute('''DELETE FROM download_queue WHERE id=? AND client_type='sabnzbd'
+                AND external_client_id=? AND external_job_id=? AND download_link=?;''',
+                (download.id, download.external_client.id, download.external_id, download.download_link))
+            if not changed.rowcount:
+                raise CompletedImportBlocked('The tracked queue entry changed. The source was kept.')
+            add_to_blocklist(
+                web_link=None, web_title=download.title, web_sub_title=None,
+                download_link=download.download_link, download_service=DownloadService.USENET,
+                volume_id=download.volume_id, issue_id=exc.issue_id, reason=BlocklistReason.CORRUPT_ARCHIVE
+            )
+            PostProcessingContext(download).add_to_history(issue_id=exc.issue_id, failure_message=exc.message)
+
+        exc.cleanup()
+        self.queue.remove(download)
+        WebSocket().emit(RemovedFromQueueEvent(download))
+        TaskHandler().add(AutoSearchIssue(download.volume_id, exc.issue_id))
+
+    @staticmethod
+    def _search_replacement(download: Download) -> int:
+        from backend.features.tasks import AutoSearchIssue, AutoSearchVolume, TaskHandler
+
+        task = (AutoSearchIssue(download.volume_id, download.issue_id)
+                if download.issue_id is not None else AutoSearchVolume(download.volume_id))
+        return TaskHandler().add(task)
+
+    def remove(self, download_id: int, blocklist: bool = False, search: bool = False) -> Union[int, None]:
         """Remove a download entry from the queue.
 
         Args:
@@ -771,23 +880,32 @@ class DownloadHandler(metaclass=Singleton):
             blocklist (bool, optional): Add the page link to the blocklist.
                 Defaults to False.
 
+            search (bool, optional): Queue a replacement search after blocklisting and removal.
+
         Raises:
             DownloadQueueEntryNotFound: The ID doesn't map to any download in
                 the queue.
         """
-        LOGGER.info(f'Removing download with id {download_id} and {blocklist=}')
+        if search and not blocklist:
+            raise InvalidKeyValue('search', search)
+        LOGGER.info(f'Removing download with id {download_id}, {blocklist=} and {search=}')
 
         download = self.get_one(download_id)
         if isinstance(download, SABnzbdDownload):
             # Serialize with grab so an open search result cannot slip past
             # the block while this queue entry is being removed.
-            with self._usenet_grab_lock, self._usenet_import_lock:
+            with self._usenet_import_lock, self._usenet_grab_lock:
                 if download not in self.queue:
+                    if search:
+                        raise DownloadQueueEntryNotFound(download_id)
                     return
                 with get_db() as cursor:
+                    terminal = download.state in (DownloadState.NEEDS_IMPORT_STATE, DownloadState.FAILED_STATE)
                     if blocklist:
-                        if download.state != DownloadState.FAILED_STATE or not cursor.execute(
-                            'SELECT failure_message FROM download_queue WHERE id=?;', (download_id,)
+                        if not cursor.execute(
+                            '''SELECT 1 FROM download_queue WHERE id=? AND
+                                (needs_import OR (? AND failure_message IS NOT NULL));''',
+                            (download_id, download.state == DownloadState.FAILED_STATE)
                         ).exists():
                             raise InvalidKeyValue('blocklist', blocklist)
                         add_to_blocklist(
@@ -803,8 +921,14 @@ class DownloadHandler(metaclass=Singleton):
             if download.download_thread is not None:
                 download.download_thread.join()
             WebSocket().emit(RemovedFromQueueEvent(download))
+            if terminal:
+                archive_sab_history(download)
+            if search:
+                return self._search_replacement(download)
             return
         if not download.download_thread:
+            if search:
+                raise DownloadQueueEntryUnmovable(download_id)
             return
 
         prev_state = download.state
@@ -841,6 +965,15 @@ class DownloadHandler(metaclass=Singleton):
                 issue_id=download.issue_id,
                 reason=BlocklistReason.ADDED_BY_USER
             )
+
+        if search:
+            # Commit before waiting: cancellation can write through the worker's own connection.
+            commit()
+            if was_thread_running:
+                download.download_thread.join()
+            if download in self.queue:
+                raise DownloadQueueEntryUnmovable(download_id)
+            return self._search_replacement(download)
 
         return
 
@@ -904,6 +1037,7 @@ class DownloadHandler(metaclass=Singleton):
         Handy in the case that a crash left half-downloaded files behind in the
         folder.
         """
+        require_running_queue()
         LOGGER.info('Emptying the download folder')
         folder = self.settings.sv.download_folder
 
@@ -933,19 +1067,20 @@ def get_download_history(
     volume_id: Union[int, None] = None,
     issue_id: Union[int, None] = None,
     offset: int = 0,
-    outcome: Union[str, None] = None
+    outcome: Union[str, None] = None,
+    *, search: str = '', source: str = '', start: str = '', end: str = ''
 ) -> Tuple[List[Dict[str, Any]], bool]:
     """Get one history page and whether another page exists."""
     if not 0 <= offset <= (2**63 - 1) // HISTORY_PAGE_SIZE:
         raise InvalidKeyValue('offset')
 
     conditions = []
-    params = {'limit': HISTORY_PAGE_SIZE + 1, 'offset': offset * HISTORY_PAGE_SIZE}
+    params: Dict[str, Union[int, str]] = {'limit': HISTORY_PAGE_SIZE + 1, 'offset': offset * HISTORY_PAGE_SIZE}
     if issue_id is not None:
-        conditions.append('issue_id = :issue_id')
+        conditions.append('h.issue_id = :issue_id')
         params['issue_id'] = issue_id
     elif volume_id is not None:
-        conditions.append('volume_id = :volume_id')
+        conditions.append('h.volume_id = :volume_id')
         params['volume_id'] = volume_id
 
     if outcome in ('success', 'failed'):
@@ -956,13 +1091,45 @@ def get_download_history(
     elif outcome is not None:
         raise InvalidKeyValue('outcome')
 
+    for key, value, limit in [('search', search, 300), ('source', source, 100)]:
+        if len(value) > limit:
+            raise InvalidKeyValue(key)
+        if value.strip():
+            params[key] = value.strip()
+    if 'search' in params:
+        conditions.append("""(instr(lower(v.title), lower(:search)) > 0
+            OR instr(lower(h.web_title), lower(:search)) > 0
+            OR instr(lower(h.web_sub_title), lower(:search)) > 0
+            OR instr(lower(h.file_title), lower(:search)) > 0
+            OR instr(lower(v.title || ' #' || i.issue_number), lower(:search)) > 0
+            OR i.issue_number = ltrim(:search, '#'))""")
+    if 'source' in params:
+        conditions.append('instr(lower(h.source), lower(:source)) > 0')
+    epoch = date(1970, 1, 1)
+    for key, value in [('start', start), ('end', end)]:
+        if not value:
+            continue
+        try:
+            day = date.fromisoformat(value)
+            if day.isoformat() != value:
+                raise ValueError
+        except ValueError:
+            raise InvalidKeyValue(key) from None
+        params[key] = ((day - epoch).days + (key == 'end')) * 86400
+        conditions.append('h.downloaded_at >= :start' if key == 'start' else 'h.downloaded_at < :end')
+    if start and end and start > end:
+        raise InvalidKeyValue('end')
+
     where = 'WHERE ' + ' AND '.join(conditions) if conditions else ''
     rows = get_db().execute(f"""
-        SELECT web_link, web_title, web_sub_title, file_title, volume_id, issue_id,
-               source, downloaded_at, success, failure_message
-        FROM download_history
+        SELECT h.web_link, h.web_title, h.web_sub_title, h.file_title, h.volume_id, h.issue_id,
+               h.source, h.downloaded_at, h.success, h.failure_message,
+               v.title AS volume_title, i.issue_number
+        FROM download_history h
+        LEFT JOIN volumes v ON v.id = h.volume_id
+        LEFT JOIN issues i ON i.id = h.issue_id AND i.volume_id = h.volume_id
         {where}
-        ORDER BY downloaded_at DESC, rowid DESC
+        ORDER BY h.downloaded_at DESC, h.rowid DESC
         LIMIT :limit OFFSET :offset;
         """, params).fetchalldict()
     return rows[:HISTORY_PAGE_SIZE], len(rows) > HISTORY_PAGE_SIZE

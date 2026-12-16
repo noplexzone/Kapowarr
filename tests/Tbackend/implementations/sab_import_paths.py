@@ -8,6 +8,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+from backend.base.definitions import DownloadType, ExternalDownloadClientData
 from backend.base.helpers import Singleton
 from backend.features.completed_usenet import CompletedImportBlocked, _completed_output
 from backend.implementations.external_client_manager import ExternalClients
@@ -29,11 +30,16 @@ class SabImportPathsTest(TestCase):
             (root / 'link').symlink_to(sibling)
             (root / 'inside-link').symlink_to(root / 'job')
             (sibling / 'job').mkdir()
-            client = {'id': 1}
+            client: ExternalDownloadClientData = {
+                'id': 1, 'enabled': True, 'download_type': DownloadType.USENET.value,
+                'client_type': 'SABnzbd', 'required_tokens': [], 'title': 'Fixture',
+                'base_url': 'http://fixture.invalid', 'username': None, 'password': None,
+                'api_token': None, 'category': None,
+            }
             with patch('backend.features.completed_usenet.RemoteMappings.get_all', return_value=[]), \
                     patch('backend.features.completed_usenet._completed_root', return_value=PurePosixPath(root)) as configured:
                 for path in (root / 'job', root / 'comic.cbz'):
-                    self.assertEqual(_completed_output(client, str(path)), path)
+                    self.assertEqual(_completed_output(client, str(path)), (path, PurePosixPath(root)))
                 for path in (root, root / 'missing', sibling / 'job', root / 'link' / 'job',
                              root / 'inside-link', root / '..' / sibling.name / 'job', 'relative/job',
                              '//' + str(root / 'job').lstrip('/')):

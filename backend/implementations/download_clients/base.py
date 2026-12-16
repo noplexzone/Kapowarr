@@ -17,6 +17,7 @@ from backend.base.definitions import (Constants, Download,
                                       DownloadService, DownloadState)
 from backend.base.helpers import Session
 from backend.base.logging import LOGGER
+from backend.base.partial_release import marked_partial
 from backend.implementations.naming import generate_issue_name
 from backend.implementations.volumes import Volume
 from backend.internals.server import QueueStatusEvent, WebSocket
@@ -204,6 +205,7 @@ class BaseDirectDownload(Download):
             response.headers.get('Accept-Ranges') == 'bytes'
         )
 
+        self.partial_source_name = self._is_partial_response(response)
         self._filename_body = ''
         try:
             if isinstance(covered_issues, float):
@@ -235,6 +237,18 @@ class BaseDirectDownload(Download):
             headers["Range"] = f"bytes={start_byte}-"
 
         return self._ssn.get(self.pure_link, headers=headers, stream=True)
+
+    def _is_partial_response(self, response: Response) -> bool:
+        from email.message import Message
+        from urllib.parse import urlsplit, unquote
+
+        headers = Message()
+        headers['Content-Disposition'] = response.headers.get('Content-Disposition', '')
+        name = headers.get_filename() or ''
+        return any(marked_partial(value) for value in (
+            name, self._extract_default_filename_body(response),
+            unquote(urlsplit(response.url or self.pure_link).path.rsplit('/', 1)[-1]),
+        ))
 
     def _extract_default_filename_body(
         self,
@@ -295,6 +309,7 @@ class BaseDirectDownload(Download):
                 with self._fetch_pure_link(start_byte=size_downloaded) as r:
                     self.__r = r
                     try:
+                        self.partial_source_name |= self._is_partial_response(r)
                         for chunk in r.iter_content(
                             chunk_size=DOWNLOAD_CHUNK_SIZE
                         ):

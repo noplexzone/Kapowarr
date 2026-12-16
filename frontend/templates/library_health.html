@@ -1,0 +1,191 @@
+{% extends "base.html" %}
+{% block title %}Health{% endblock %}
+{% block css %}
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/library_health.css') }}">
+{% endblock %}
+{% block js %}
+	<script src="{{ url_for('static', filename='js/library_health.js') }}" defer></script>
+{% endblock %}
+{% block main %}
+<main class="library-health">
+	<div class="health-scroll">
+		<div class="health-shell">
+			<div class="health-heading">
+				<div>
+					<p class="health-kicker">Volumes / Maintenance</p>
+					<h1>Health</h1>
+					<p>Review formats, filenames, unlinked files, duplicates, and scanner-credit pages.</p>
+				</div>
+				<button id="health-refresh" class="health-button" type="button">Refresh scan</button>
+			</div>
+			<nav class="health-tabs" aria-label="Library health sections">
+				<a href="#convert">Formats <span hidden></span></a>
+				<a href="#rename">Naming <span hidden></span></a>
+				<a href="#unlinked">Unlinked <span hidden></span></a>
+				<a href="#duplicates">Duplicates <span hidden></span></a>
+				<a href="#scan-credits">Scanner credits <span hidden></span></a>
+				<a href="#metadata">Metadata <span hidden></span></a>
+			</nav>
+			<p id="health-duplicates-note" class="health-hint" hidden>Shows issues with more than one linked file. A collected edition may overlap a single issue. This scan does not change files.</p>
+			<div id="health-toolbar" class="health-toolbar">
+				<input id="health-filter" type="search" aria-label="Search series, filename, or path" placeholder="Search series, filename, or path">
+				<select id="health-format" aria-label="Current format" hidden></select>
+				<p id="health-status" role="status">Loading library health…</p>
+			</div>
+			<section id="health-outcome" class="health-panel health-outcome" aria-label="Batch outcome" tabindex="-1" hidden>
+				<p id="health-outcome-status" role="status"></p>
+				<details id="health-outcome-details" hidden>
+					<summary>File results</summary>
+					<ul id="health-outcome-files"></ul>
+				</details>
+			</section>
+			<div id="health-workspace" class="health-workspace">
+				<section class="health-panel health-list" aria-label="Library health results">
+					<div class="health-list-heading">
+						<strong>By series</strong>
+						<button id="health-select-all" class="health-button" type="button" disabled>Select all</button>
+						<span id="health-page"></span>
+					</div>
+					<div id="health-results"></div>
+					<div id="health-pagination" class="health-pagination" aria-label="Results pagination" hidden>
+						<button id="health-prev" class="health-button" type="button">Previous</button>
+						<button id="health-next" class="health-button" type="button">Next</button>
+					</div>
+				</section>
+				<div id="health-pane" class="health-pane"></div>
+			</div>
+			<div id="health-selection" class="health-selection" hidden>
+				<strong id="health-selected" aria-live="polite"></strong>
+				<button id="health-clear" class="health-link" type="button">Clear selection</button>
+				<button id="health-apply" class="health-button health-primary" type="button" disabled>Review selected</button>
+			</div>
+			<section id="health-comic-info" class="health-panel health-credits" aria-label="Metadata" hidden>
+				<h2>Metadata</h2>
+				<section id="health-metadata-run" class="health-panel health-metadata-run" aria-labelledby="health-metadata-title" hidden>
+					<div class="health-metadata-heading">
+						<h3 id="health-metadata-title">Metadata tagging</h3>
+						<strong id="health-metadata-state" role="status"></strong>
+					</div>
+					<p id="health-metadata-count"></p>
+					<progress id="health-metadata-bar" aria-label="Metadata tagging progress" max="1" value="0"></progress>
+					<dl class="health-metadata-stats">
+						<div><dt>Tagged</dt><dd id="health-metadata-updated"></dd></div>
+						<div><dt>Skipped</dt><dd id="health-metadata-skipped"></dd></div>
+						<div><dt>Held</dt><dd id="health-metadata-held"></dd></div>
+						<div><dt>Failed</dt><dd id="health-metadata-failed"></dd></div>
+						<div><dt>Remaining</dt><dd id="health-metadata-remaining"></dd></div>
+					</dl>
+					<p id="health-metadata-updated-at"></p>
+					<p id="health-metadata-note" hidden></p>
+					<details id="health-metadata-errors" hidden>
+						<summary>Review exceptions</summary>
+						<ul id="health-metadata-reasons"></ul>
+						<p>Showing up to 100 affected files.</p>
+						<ul id="health-metadata-error-list"></ul>
+					</details>
+				</section>
+				<p>Audit registered comics against their Kapowarr issue links. Only selected CBZs with a clear match can be tagged; the scan itself does not change files.</p>
+				<div class="health-credit-form">
+					<button id="health-comic-audit" class="health-button health-primary" type="button">Scan library</button>
+					<label>Show <select id="health-comic-filter"><option value="eligible">Ready to tag</option><option value="held">Needs review</option><option value="current">Already current</option></select></label>
+					<button id="health-comic-all" class="health-button" type="button" disabled>Select all ready files</button>
+					<button id="health-comic-clear" class="health-button" type="button" disabled>Clear selection</button>
+					<button id="health-comic-apply" class="health-button health-primary" type="button" disabled>Review selected</button>
+				</div>
+				<p id="health-comic-audit-status" role="status"></p>
+				<section id="health-comic-outcome" class="health-outcome" aria-label="Metadata submission status" hidden>
+					<p id="health-comic-outcome-status" role="status"></p>
+					<details id="health-comic-outcome-details" hidden>
+						<summary>File results</summary>
+						<ul id="health-comic-outcome-files"></ul>
+					</details>
+				</section>
+				<ul id="health-comic-audit-results" class="health-credit-results"></ul>
+				<div class="health-credit-form">
+					<button id="health-comic-prev-page" class="health-button" type="button" disabled>Previous</button>
+					<span id="health-comic-page"></span>
+					<button id="health-comic-next-page" class="health-button" type="button" disabled>Next</button>
+				</div>
+				<dialog id="health-comic-confirm" class="health-panel health-confirm" aria-labelledby="health-comic-confirm-title">
+					<h3 id="health-comic-confirm-title">Apply metadata tags?</h3>
+					<p id="health-comic-confirm-count"></p>
+					<p>This rewrites the selected archives at their current paths. Their contents other than the embedded metadata are retained, but their file hashes change. Komga may need the original hashes to reconnect missing books. Do not tag unreconciled books until you are ready to handle that.</p>
+					<form method="dialog" class="health-credit-form">
+						<button class="health-button" value="cancel" autofocus>Cancel</button>
+						<button class="health-button health-primary" value="apply">Tag selected files</button>
+					</form>
+				</dialog>
+				<h3>Preview one series</h3>
+				<form id="health-comic-search" class="health-credit-form">
+					<label>Series title <input name="query" type="search" maxlength="160" required></label>
+					<button class="health-button" type="submit">Find series</button>
+				</form>
+				<form id="health-comic-scan" class="health-credit-form" hidden>
+					<label>Series <select name="volume" required></select></label>
+					<button class="health-button health-primary" type="submit">Preview series</button>
+				</form>
+				<p id="health-comic-status" role="status"></p>
+				<ul id="health-comic-results" class="health-credit-results"></ul>
+				<button id="health-comic-next" class="health-button" type="button" hidden>Preview next files</button>
+			</section>
+			<section id="health-credits" class="health-panel health-credits" aria-label="Scanner credits" hidden>
+				<h2>Scanner credits</h2>
+				<p>Scan linked CBZs in one series for exact image matches, anywhere in the archive. Review the pages before downloading a cleaned copy. Library files are never changed.</p>
+				<form id="health-credit-search" class="health-credit-form">
+					<label>Series title <input name="query" type="search" placeholder="e.g. Xero" maxlength="160" required></label>
+					<button class="health-button" type="submit">Find series</button>
+				</form>
+				<form id="health-credit-scan" class="health-credit-form" hidden>
+					<label>Series <select name="volume" required></select></label>
+					<label>Custom image SHA-256 (optional) <input name="reference" type="text" placeholder="Default: Xero (1997) references" pattern="[a-fA-F0-9]{64}" maxlength="64" spellcheck="false"></label>
+					<button class="health-button health-primary" type="submit">Scan series</button>
+				</form>
+				<p id="health-credit-status" role="status"></p>
+				<ul id="health-credit-results" class="health-credit-results"></ul>
+				<button id="health-credit-next" class="health-button" type="button" hidden>Scan next files</button>
+			</section>
+		</div>
+	</div>
+	<dialog id="health-credit-dialog" class="health-panel health-confirm health-credit-dialog" aria-labelledby="health-credit-title">
+		<form method="dialog">
+			<div class="health-dialog-heading">
+				<h2 id="health-credit-title"></h2>
+				<p>Check every proposed removal. The first retained page is shown for comparison. The original stays in your library.</p>
+			</div>
+			<div id="health-credit-images" class="health-credit-images"></div>
+			<p id="health-credit-feedback" role="status"></p>
+			<div class="health-dialog-actions">
+				<button class="health-button" value="cancel" autofocus>Close</button>
+				<button id="health-credit-download" class="health-button health-primary" type="button" disabled>Confirm and download cleaned CBZ</button>
+			</div>
+		</form>
+	</dialog>
+	<dialog id="health-duplicate-dialog" class="health-panel health-confirm health-duplicate-dialog" aria-labelledby="health-duplicate-heading">
+		<div class="health-duplicate-shell">
+			<header class="health-dialog-heading health-duplicate-header">
+				<div><p class="health-kicker">Duplicate review</p><h2 id="health-duplicate-heading"></h2></div>
+				<button id="health-duplicate-close" class="health-button" type="button">Close</button>
+			</header>
+			<div id="health-duplicate-body" class="health-duplicate-body"></div>
+			<footer class="health-duplicate-footer">
+				<p id="health-duplicate-status" class="health-hint" role="status"></p>
+				<div id="health-duplicate-actions" class="health-dialog-actions"></div>
+			</footer>
+		</div>
+	</dialog>
+	<dialog id="health-confirm" class="health-panel health-confirm" aria-labelledby="health-confirm-heading">
+		<form method="dialog">
+			<div class="health-dialog-heading">
+				<p id="health-confirm-kicker" class="health-kicker">Confirm changes</p>
+				<h2 id="health-confirm-heading"></h2>
+				<p id="health-confirm-note"></p>
+			</div>
+			<ul id="health-confirm-list"></ul>
+			<div class="health-dialog-actions">
+				<button id="health-cancel" class="health-button" value="cancel" autofocus>Cancel</button>
+				<button id="health-queue" class="health-button health-primary" value="apply"></button>
+			</div>
+		</form>
+	</dialog>
+</main>
+{% endblock %}

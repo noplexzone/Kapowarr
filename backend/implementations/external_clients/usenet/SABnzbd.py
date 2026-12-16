@@ -244,6 +244,13 @@ class SABnzbd(BaseExternalClient):
                                 'then retry the same job in SABnzbd.') if warning else None
         }
 
+    def archive_completed_history(self, download_id: str) -> None:
+        """Remove from active history, without asking SAB to delete files or queue items."""
+        result = _request(self.base_url, self.api_token, 'history', write=True,
+                          name='delete', value=_job_id(download_id), del_files=0, archive=1)
+        if result.get('status') is not True:
+            raise ClientNotWorking(BrokenClientReason.FAILED_PROCESSING_RESPONSE)
+
     def delete_download(self, download_id: str, delete_files: bool) -> None:
         for mode in ('queue', 'history'):
             slot, _ = self._find(mode, download_id)

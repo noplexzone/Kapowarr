@@ -13,7 +13,7 @@ from threading import Thread, Timer
 from typing import (TYPE_CHECKING, Any, Callable, Dict, Iterable,
                     List, Mapping, Type, TypeVar, Union)
 
-from flask import Flask, render_template, request
+from flask import Flask, request
 from flask.json.provider import DefaultJSONProvider
 from flask_socketio import SocketIO
 from socketio import PubSubManager
@@ -84,7 +84,7 @@ class Server(metaclass=Singleton):
             Flask: The instance.
         """
         from frontend.api import api
-        from frontend.ui import ui
+        from frontend.ui import render, ui
 
         app = Flask(
             __name__,
@@ -134,7 +134,7 @@ class Server(metaclass=Singleton):
         def not_found(e):
             if request.path.startswith(Constants.API_PREFIX):
                 return {'error': 'NotFound', 'result': {}}, 404
-            return render_template('page_not_found.html')
+            return render('page_not_found.html')
 
         @app.errorhandler(405)
         def method_not_allowed(e):
@@ -185,7 +185,8 @@ class Server(metaclass=Singleton):
             _dispatcher=dispatcher,
             host=host,
             port=port,
-            threads=Constants.HOSTING_THREADS
+            threads=Constants.HOSTING_THREADS,
+            max_request_body_size=Constants.COMIC_UPLOAD_REQUEST_BYTES
         )
 
         LOGGER.info(f'Kapowarr running on http://{host}:{port}{self.url_base}')
@@ -503,6 +504,18 @@ class TaskStatusEvent(WebSocketEvent):
         }
 
 
+class SearchProgressEvent(WebSocketEvent):
+    def __init__(self, search_id: str, phase: str) -> None:
+        self.search_id = search_id
+        self.phase = phase
+
+    def get_type(self) -> WebSocketEventType:
+        return WebSocketEventType.SEARCH_PROGRESS
+
+    def get_body(self) -> Dict[str, Any]:
+        return {'search_id': self.search_id, 'phase': self.phase}
+
+
 class TaskEndedEvent(WebSocketEvent):
     """
     A task has been removed from the queue because it has finished or
@@ -522,11 +535,17 @@ class TaskEndedEvent(WebSocketEvent):
         return WebSocketEventType.TASK_ENDED
 
     def get_body(self) -> Dict[str, Any]:
-        return {
+        body = {
             "action": self.task.action,
             "volume_id": self.task.volume_id,
             "issue_id": self.task.issue_id
         }
+        if self.task.action == 'refresh_and_scan':
+            body['scan_summary'] = getattr(self.task, 'scan_summary', None)
+        summary = getattr(self.task, 'search_summary', None)
+        if summary:
+            body['search_summary'] = summary
+        return body
 
 
 class MassEditorStatusEvent(WebSocketEvent):

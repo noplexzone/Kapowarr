@@ -5,10 +5,11 @@ from __future__ import annotations
 from asyncio import Semaphore
 from datetime import datetime, timezone
 from time import time
-from typing import TYPE_CHECKING, Any, Dict, Mapping, Tuple, Union
+from typing import Any, Dict, Mapping, Tuple, Union
 from urllib.parse import urlparse
 
-from requests import RequestException
+from aiohttp import ClientError, ClientSession, ClientTimeout
+from requests import RequestException, post
 
 from backend.base.definitions import Constants, ProxyType, StatusType
 from backend.base.helpers import Session
@@ -16,8 +17,9 @@ from backend.base.logging import LOGGER
 from backend.internals.settings import Settings
 from backend.internals.status import StatusHandlers
 
-if TYPE_CHECKING:
-    from backend.base.helpers import AsyncSession
+
+class FlareSolverrUnavailable(RequestException, ClientError):
+    """A temporary solver failure, not evidence that a release is broken."""
 
 
 class FSCache:
@@ -117,28 +119,33 @@ class FlareSolverr:
     @staticmethod
     def __api_request(
         base_url: str,
-        session: Session,
         data: Dict[str, Any]
     ) -> Dict[str, Any]:
-        return session.post(
-            base_url + Constants.FS_API_BASE,
-            json=data,
-            headers={'Content-Type': 'application/json'},
-            timeout=Constants.REQUEST_TIMEOUT + Constants.FS_RESOLVE_TIMEOUT
-        ).json()
+        # A solve can take the full timeout. Never use the retrying HTTP client.
+        try:
+            with post(base_url + Constants.FS_API_BASE, json=data,
+                      timeout=(5, Constants.FS_RESOLVE_TIMEOUT + 5),
+                      allow_redirects=False) as response:
+                response.raise_for_status()
+                return response.json()["solution"]
+        except (RequestException, ValueError, KeyError, TypeError):
+            raise FlareSolverrUnavailable('FlareSolverr solve failed') from None
 
     @staticmethod
     async def __async_api_request(
         base_url: str,
-        session: AsyncSession,
         data: Dict[str, Any]
     ) -> Dict[str, Any]:
-        return await (await session.post(
-            base_url + Constants.FS_API_BASE,
-            json=data,
-            headers={'Content-Type': 'application/json'},
-            timeout=Constants.REQUEST_TIMEOUT + Constants.FS_RESOLVE_TIMEOUT
-        )).json()
+        try:
+            async with ClientSession(timeout=ClientTimeout(
+                total=Constants.FS_RESOLVE_TIMEOUT + 5, connect=5
+            ), trust_env=True) as session:
+                async with session.post(base_url + Constants.FS_API_BASE,
+                                        json=data, allow_redirects=False) as response:
+                    response.raise_for_status()
+                    return (await response.json())["solution"]
+        except (ClientError, TimeoutError, ValueError, KeyError, TypeError):
+            raise FlareSolverrUnavailable('FlareSolverr solve failed') from None
 
     @staticmethod
     def test_flaresolverr(base_url: str) -> bool:
@@ -221,16 +228,15 @@ class FlareSolverr:
             StatusHandlers().report(StatusType.CF_CHALLENGE_WITH_NO_FS, '')
             return
 
-        with Session() as session:
-            result = self.__api_request(
-                self.base_url, session,
-                {
-                    'cmd': 'request.get',
-                    'url': url,
-                    'maxTimeout': Constants.FS_RESOLVE_TIMEOUT * 1000,
-                    **(self.proxy_data or {})
-                }
-            )["solution"]
+        result = self.__api_request(
+            self.base_url,
+            {
+                'cmd': 'request.get',
+                'url': url,
+                'maxTimeout': Constants.FS_RESOLVE_TIMEOUT * 1000,
+                **(self.proxy_data or {})
+            }
+        )
 
         if result["response"] is None:
             # FlareSolverr responded, but content of
@@ -243,7 +249,6 @@ class FlareSolverr:
 
     async def handle_cf_block_async(
         self,
-        session: AsyncSession,
         url: str,
         headers: Mapping[str, str]
     ) -> Union[None, Dict[str, Any]]:
@@ -251,7 +256,6 @@ class FlareSolverr:
         available using `get_ua_cookies()` after this method completes.
 
         Args:
-            session (AsyncSession): The session to make the request to FS with.
             url (str): The URL to clear.
             headers (Mapping[str, str]): The response headers from the
                 (possibly) blocked request.
@@ -284,15 +288,15 @@ class FlareSolverr:
             )
 
         async with self.session_semaphore:
-            result = (await self.__async_api_request(
-                self.base_url, session,
+            result = await self.__async_api_request(
+                self.base_url,
                 {
                     'cmd': 'request.get',
                     'url': url,
                     'maxTimeout': Constants.FS_RESOLVE_TIMEOUT * 1000,
                     **(self.proxy_data or {})
                 }
-            ))["solution"]
+            )
 
         if result["response"] is None:
             # FlareSolverr responded, but content of

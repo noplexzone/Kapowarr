@@ -32,8 +32,7 @@ WORKDIR /app
 RUN --mount=target=/var/lib/apt/lists,type=cache,sharing=private \
     --mount=target=/var/cache/apt,type=cache,sharing=private \
     apt-get update && \
-    apt-get full-upgrade -y && \
-    apt-get autoremove -y
+    apt-get install -y --no-install-recommends libarchive13
 COPY --from=tianon/gosu /gosu /usr/local/bin/
 
 # Install Compiled Wheels
@@ -45,7 +44,11 @@ RUN groupadd -g 1000 kapowarr && \
     useradd -u 1000 -g kapowarr -d /nonexistent -M -s /bin/bash kapowarr && \
     mkdir -p /app/db /app/logs /app/temp_downloads
 
-COPY --chmod=755 . .
+COPY backend backend
+COPY frontend frontend
+COPY Kapowarr.py pyproject.toml requirements.txt LICENSE ./
+COPY --chmod=755 entrypoint.sh ./
+RUN chmod +x backend/lib/rar_*
 
 ENV PUID=0 \
     PGID=0 \

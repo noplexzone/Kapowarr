@@ -1,0 +1,33 @@
+.list-entry {
+	flex-grow: 1;
+	width: var(--entry-width);
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+
+	text-decoration: none;
+	color: var(--dimmed-text-color);
+	background-color: var(--foreground-color);
+	border-radius: 1px;
+
+	transition: box-shadow 200ms ease-in;
+}
+
+.list-entry:hover {
+	box-shadow: 0 0 12px #000;
+	text-decoration: none;
+}
+
+.list-img {
+	aspect-ratio: 2/3;
+}
+
+.list-entry > :where(h2, p) {
+	padding: .1rem .2rem;
+	text-align: center;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	overflow-x: hidden;
+	font-size: clamp(.65rem, .8vw, .75rem);
+	font-weight: 400;
+}

@@ -1,0 +1,62 @@
+.settings-dialog {
+	position: fixed;
+	inset: 0;
+	margin: auto;
+	width: min(42rem, calc(100% - 2rem));
+	max-height: calc(100dvh - 2rem);
+	padding: clamp(.85rem, 3vw, 1.5rem);
+	overflow: auto;
+	background: var(--foreground-color);
+	color: var(--text-color);
+	border: 1px solid var(--border-color);
+	border-radius: .35rem;
+	box-shadow: 0 .5rem 2rem #0006;
+}
+.settings-dialog::backdrop { background: #0008; }
+.settings-dialog h2 { margin-bottom: 1rem; overflow-wrap: anywhere; }
+.settings-dialog .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .6rem; margin-top: 1rem; }
+.settings-dialog .dialog-checkbox { display: flex; align-items: center; gap: .5rem; margin-block: .75rem; }
+#add-window { width: min(46rem, calc(100% - 2rem)); box-sizing: border-box; }
+#add-title { font-weight: 600; }
+.add-comic-body { display: grid; grid-template-columns: clamp(5rem, 22vw, 10rem) minmax(0, 1fr); gap: 1rem; }
+.add-comic-cover {
+	display: grid;
+	place-items: center;
+	align-self: start;
+	aspect-ratio: 2 / 3;
+	overflow: hidden;
+	border-radius: .3rem;
+	background: var(--background-color);
+}
+.add-comic-cover img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.add-comic-info { overflow-wrap: anywhere; }
+.add-comic-meta { font-weight: 600; margin-bottom: .5rem; }
+.add-comic-info:has(#add-comic-description[open]) #add-comic-summary { display: none; }
+.add-comic-description { margin-top: .4rem; }
+
+.add-comic-info summary { cursor: pointer; }
+.add-comic-fields {
+	display: grid;
+	grid-template-columns: 8rem minmax(0, 1fr);
+	align-items: start;
+	gap: .55rem .75rem;
+	margin-top: 1rem;
+}
+.add-comic-fields label { padding-block: .3rem; }
+.add-monitor-help { font-size: .875rem; margin-top: .25rem; }
+#add-form :is(select, input[type="text"]) { width: 100%; min-width: 0; }
+#add-volume-status:not(:empty) { margin-top: .8rem; }
+#add-form .add-comic-actions { align-items: center; padding-top: .75rem; border-top: 1px solid var(--border-color); }
+#add-form .add-comic-actions .dialog-checkbox { margin: 0 auto 0 0; }
+#add-volume { background-color: var(--success-color); }
+
+@media (max-width: 37rem) {
+	.add-comic-fields { grid-template-columns: minmax(0, 1fr); gap: .25rem; }
+	.add-comic-fields label:not(:first-child) { margin-top: .35rem; }
+}
+
+@media (max-width: 27rem) {
+	.add-comic-body { grid-template-columns: minmax(0, 1fr); }
+	.add-comic-cover { width: 5rem; }
+	#add-form .add-comic-actions .dialog-checkbox { flex-basis: 100%; }
+}

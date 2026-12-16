@@ -37,3 +37,23 @@ th, td {
 .history-entry a:not([href]):hover {
     text-decoration: none;
 }
+
+.history-page table { min-width: 0; table-layout: fixed; }
+.history-page :is(th, td) { overflow-wrap: anywhere; vertical-align: top; }
+.history-page th:first-child { width: 44%; }
+.history-page th:last-child { width: 25%; }
+.history-page #history-filters { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-block: .75rem; }
+.history-page #history-filters label { display: grid; gap: .25rem; }
+.history-page #history-filters :is(input, select) {
+	color: var(--text-color); background: var(--foreground-color); border: 1px solid var(--border-color);
+	padding: .35rem; min-height: 2.5rem; max-width: 100%; font: inherit;
+}
+.history-page .history-details { margin-top: .25rem; }
+.history-page .history-details dt { margin-top: .25rem; font-weight: bold; }
+.history-page .history-details dd { margin: 0; }
+.history-page .history-management { margin-top: 1rem; }
+.history-page .history-management button { margin-top: .5rem; }
+.history-page a[href] { text-decoration: underline; }
+@media (max-width: 480px) {
+	.history-page :is(th, td) { padding: .35rem .25rem; }
+}

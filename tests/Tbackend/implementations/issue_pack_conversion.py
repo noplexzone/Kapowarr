@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 from flask import Flask
 
@@ -59,8 +59,9 @@ class IssuePackConversionTest(TestCase):
     def issue_bytes(self, number, label='packed'):
         content = BytesIO()
         with ZipFile(content, 'w') as comic:
-            comic.writestr('001.jpg', f'{label} issue {number}')
-            comic.writestr('assets.cbz/', b'')  # A directory, not a nested issue
+            # Use fixed ZIP timestamps so identical payloads compare byte-for-byte.
+            comic.writestr(ZipInfo('001.jpg'), f'{label} issue {number}')
+            comic.writestr(ZipInfo('assets.cbz/'), b'')  # A directory, not a nested issue
         return content.getvalue()
 
     def make_pack(self, extension):

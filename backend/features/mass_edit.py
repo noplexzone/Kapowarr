@@ -187,7 +187,7 @@ def mass_editor_search(
             total_items
         ))
 
-        search_results = auto_search(volume_id)
+        search_results = auto_search(volume_id, include_usenet=True)
         download_handler.add_multiple(
             (result['link'], result["indexer_id"], volume_id, None, False)
             for result in search_results

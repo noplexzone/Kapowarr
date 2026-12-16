@@ -72,10 +72,13 @@ function convertTime(epoch, future) {
 	}
 
 	if (future)
-		return `in ${value} ${unit}`;
+		return epoch <= Date.now() / 1000 ? `Due ${value} ${unit} ago` : `in ${value} ${unit}`;
 	else
 		return `${value} ${unit} ago`;
 };
+
+const outcomes = {running: 'Running', completed: 'Completed', failed: 'Failed', partial: 'Queueing problems', interrupted: 'Interrupted'};
+const taskStatus = document.querySelector('#task-page-status');
 
 let currentScheduleTask = null;
 
@@ -120,7 +123,7 @@ function fillPlanning(api_key) {
 			entry.querySelector('.schedule-column').innerText =
 				scheduleDescriptions[task.schedule] || task.schedule;
 			entry.querySelector('.prev-column').innerText =
-				convertTime(task.last_run, false);
+				task.last_run == null ? 'Never' : `${outcomes[task.last_outcome] || 'Outcome not recorded'} · ${convertTime(task.last_run, false)}`;
 			entry.querySelector('.next-column').innerText =
 				convertTime(task.next_run, true);
 			entry.querySelector('.actions-column button:first-of-type').onclick = () => {
@@ -148,9 +151,8 @@ function fillHistory(api_key) {
 
 			entry.querySelector('.title-column').innerText = obj.display_title;
 
-			var d = new Date(obj.run_at * 1000);
-			var formatted_date = d.toLocaleString('en-CA').slice(0,10) + ' ' + d.toTimeString().slice(0,5)
-			entry.querySelector('.date-column').innerText = formatted_date;
+			entry.querySelector('.outcome-column').textContent = outcomes[obj.outcome] || 'Not recorded';
+			entry.querySelector('.date-column').textContent = new Date((obj.finished_at ?? obj.run_at) * 1000).toLocaleString();
 
 			TaskEls.history.appendChild(entry);
 		});
@@ -158,19 +160,27 @@ function fillHistory(api_key) {
 };
 
 function clearHistory(api_key) {
+	if (!window.confirm('Clear past task attempts? Running tasks will be kept.')) return;
 	sendAPI('DELETE', '/system/tasks/history', api_key)
-	TaskEls.history.innerHTML = '';
+	.then(response => { if (response) refreshPage(api_key); })
+	.catch(() => { taskStatus.textContent = 'Could not clear task history.'; });
 };
 
 function refreshPage(apiKey) {
-	fillPlanning(apiKey)
-	fillHistory(apiKey)
+	fillPlanning(apiKey);
+	fillHistory(apiKey);
+	fetchAPI('/system/tasks', apiKey).then(data => {
+		if (!data) return;
+		const running = data.result.filter(task => task.running).length;
+		taskStatus.textContent = `${running} running · ${data.result.length - running} queued. Open Activity for live progress.`;
+	}).catch(() => { taskStatus.textContent = 'Could not load active tasks.'; });
 }
 
 // code run on load
 
 usingApiKey()
 .then(api_key => {
+	if (!api_key) return;
 	refreshPage(api_key);
 	TaskEls.buttons.refresh.onclick = () => refreshPage(api_key);
 	TaskEls.buttons.clear.onclick = () => clearHistory(api_key);

@@ -1,0 +1,31 @@
+#recently-released[aria-pressed="true"] {
+	box-shadow: inset 0 -3px var(--accent-color);
+	text-decoration: underline;
+}
+
+#missing-filters { margin-block: 1rem; }
+#missing-filters > div { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .25rem; }
+#missing-search {
+	flex: 1 1 12rem;
+	min-width: 0;
+	max-width: 24rem;
+	padding: .35rem .65rem;
+	font: inherit;
+	color: var(--text-color);
+	background: var(--background-color);
+	border: 1px solid var(--border-color);
+	border-radius: .35rem;
+}
+
+#missing-status { margin-block: .75rem; }
+.wanted-page table { width: 100%; table-layout: fixed; }
+.wanted-page :is(th, td) {
+	padding: .5rem .25rem;
+	border-bottom: 1px solid var(--border-color);
+	vertical-align: top;
+	overflow-wrap: anywhere;
+}
+.wanted-page th:first-child { width: 62%; }
+.wanted-page td > :is(a, span, time) { display: block; }
+.wanted-page td a { text-decoration: underline; }
+.wanted-page td > :not(:first-child) { margin-top: .25rem; }

@@ -1,56 +1,93 @@
 const historyTable = document.querySelector('#history');
 const historyEntry = document.querySelector('.pre-build-els .history-entry');
-const historyOutcome = document.querySelector('#history-outcome');
+const historyFilters = document.querySelector('#history-filters');
 const historyStatus = document.querySelector('#history-status');
 const previousPage = document.querySelector('#previous-page');
 const nextPage = document.querySelector('#next-page');
 const pageNumber = document.querySelector('#page-number');
 const refreshHistory = document.querySelector('#refresh-button');
 const clearHistory = document.querySelector('#clear-button');
+const resetFilters = document.querySelector('#reset-history-filters');
+const historyDate = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC'});
 
 let offset = 0;
-let outcome = '';
+let applied = {};
 let hasMore = false;
 let busy = false;
 
 function syncHistoryControls() {
-	historyOutcome.disabled = refreshHistory.disabled = busy;
+	for (const input of historyFilters.elements) input.disabled = busy;
+	refreshHistory.disabled = busy;
 	previousPage.disabled = busy || offset === 0;
 	nextPage.disabled = busy || !hasMore;
-	clearHistory.disabled = busy || Boolean(outcome) || !historyTable.rows.length;
+	clearHistory.disabled = busy || Object.keys(applied).length > 0 || !historyTable.rows.length;
 }
 
 function renderHistory(rows) {
 	const entries = rows.map(row => {
 		const entry = historyEntry.cloneNode(true);
-		const title = entry.cells[0].querySelector('a');
-		if (row.web_link) title.href = row.web_link;
-		title.textContent = row.web_title;
-		title.title = [row.web_title, row.web_sub_title].filter(Boolean).join('\n\n');
+		const title = entry.querySelector('.history-item');
+		const volume = row.volume_title ? `${url_base}/volumes/${row.volume_id}` : null;
+		title.textContent = row.volume_title
+			? row.issue_number == null ? row.volume_title : `${row.volume_title} #${row.issue_number}`
+			: row.web_title || row.file_title || 'Unknown item';
+		if (volume) title.href = volume;
 
-		const file = entry.cells[1].querySelector('a');
-		file.textContent = row.file_title;
-		if (row.file_title && row.volume_id !== null) file.href = `${url_base}/volumes/${row.volume_id}`;
-		entry.cells[2].textContent = row.source;
+		const details = entry.querySelector('dl');
+		function detail(label, value) {
+			if (!value) return;
+			const term = document.createElement('dt');
+			const description = document.createElement('dd');
+			term.textContent = label;
+			description.append(value);
+			details.append(term, description);
+		}
+		const releaseName = [row.web_title, row.web_sub_title].filter(Boolean).join(' — ');
+		let release = releaseName;
+		if (typeof row.web_link === 'string' && /^https?:\/\//i.test(row.web_link)) {
+			release = document.createElement('a');
+			release.href = row.web_link;
+			release.target = '_blank';
+			release.rel = 'noopener noreferrer';
+			release.textContent = releaseName || 'Open release';
+		}
+		detail('Release', release);
+		detail('File', row.file_title);
+		detail('Source', row.source);
+		detail('Failure reason', row.failure_message);
+		entry.querySelector('details').hidden = !details.childElementCount;
+
+		entry.cells[1].textContent = row.success == null ? 'Unknown' : row.success ? 'Success' : 'Failed';
+		if (row.success != null && !row.success && volume && row.issue_number != null) {
+			const retry = document.createElement('a');
+			retry.href = `${volume}/manual-search/${row.issue_id}`;
+			retry.textContent = 'Manual search';
+			entry.cells[1].append(document.createElement('br'), retry);
+		}
 		const date = new Date(row.downloaded_at * 1000);
-		entry.cells[3].textContent = date.toLocaleString('en-CA').slice(0, 10) + ' ' + date.toTimeString().slice(0, 5);
-		entry.cells[4].textContent = row.success === null ? 'Unknown' : row.success ? 'Success'
-			: row.failure_message ? `Failed — ${row.failure_message}` : 'Failed';
+		const time = entry.querySelector('time');
+		if (Number.isFinite(date.getTime())) {
+			time.dateTime = date.toISOString();
+			time.textContent = historyDate.format(date);
+		} else time.textContent = 'Unknown';
 		return entry;
 	});
 	historyTable.replaceChildren(...entries);
 }
 
-async function loadHistory(apiKey, page = offset, filter = outcome) {
+async function loadHistory(apiKey, page = offset, filters = applied) {
 	if (busy) return;
+	if (filters.start && filters.end && filters.start > filters.end) {
+		historyStatus.textContent = 'The through date must be on or after the from date.';
+		return;
+	}
 	busy = true;
 	syncHistoryControls();
 	historyStatus.textContent = 'Loading history…';
 	try {
-		const params = filter ? {offset: page, outcome: filter} : {offset: page};
-		let data = await fetchAPI('/activity/history', apiKey, params);
+		const params = Object.fromEntries(Object.entries(filters).map(([key, value]) => [key, encodeURIComponent(value)]));
+		let data = await fetchAPI('/activity/history', apiKey, {...params, offset: page});
 		if (!data) return;
-		// Another session may have cleared history while this page was open.
 		if (page > 0 && !data.result.length) {
 			page = 0;
 			data = await fetchAPI('/activity/history', apiKey, {...params, offset: page});
@@ -58,15 +95,15 @@ async function loadHistory(apiKey, page = offset, filter = outcome) {
 		}
 		renderHistory(data.result);
 		offset = page;
-		outcome = filter;
+		applied = filters;
 		hasMore = data.has_more;
 		pageNumber.textContent = `Page ${offset + 1}`;
 		historyStatus.textContent = data.result.length ? ''
-			: outcome ? 'No entries match this outcome.' : 'No download history.';
+			: Object.keys(applied).length ? 'No entries match these filters.' : 'No download history.';
 	} catch {
-		historyStatus.textContent = 'Could not load download history. Try Refresh.';
+		historyStatus.textContent = 'Could not load download history. The previous results are unchanged.';
 	} finally {
-		historyOutcome.value = outcome;
+		for (const input of historyFilters.elements) if (input.name) input.value = applied[input.name] ?? '';
 		busy = false;
 		syncHistoryControls();
 	}
@@ -95,10 +132,16 @@ async function deleteHistory(apiKey) {
 
 syncHistoryControls();
 usingApiKey().then(apiKey => {
+	if (!apiKey) return;
 	refreshHistory.onclick = () => loadHistory(apiKey);
 	clearHistory.onclick = () => deleteHistory(apiKey);
 	previousPage.onclick = () => loadHistory(apiKey, offset - 1);
 	nextPage.onclick = () => loadHistory(apiKey, offset + 1);
-	historyOutcome.onchange = () => loadHistory(apiKey, 0, historyOutcome.value);
+	historyFilters.onsubmit = event => {
+		event.preventDefault();
+		const fields = [...new FormData(historyFilters)].map(([key, value]) => [key, value.trim()]);
+		loadHistory(apiKey, 0, Object.fromEntries(fields.filter(([, value]) => value)));
+	};
+	resetFilters.onclick = () => loadHistory(apiKey, 0, {});
 	loadHistory(apiKey);
 });

@@ -81,7 +81,8 @@ class NewznabTest(TestCase):
             self.assertEqual(request.call_args.args, ('GET', '/getnzb/file.nzb&i=1&r=signed?x=%2F'))
             self.assertEqual(request.call_args.kwargs['headers'], {'Host': 'upstream.example'})
             self.assertFalse(request.call_args.kwargs['redirect'])
-            request.return_value = HTTPResponse(status=302, headers={'Location': upstream})
+            request.return_value = HTTPResponse(body=BytesIO(), status=302, preload_content=False,
+                                                   headers={'Location': upstream})
             with self.assertRaises(ClientNotWorking):
                 client.fetch_nzb('/redirect?apikey=fixture-key')
             self.assertEqual(request.call_count, 2)

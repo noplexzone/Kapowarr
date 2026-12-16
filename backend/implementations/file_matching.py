@@ -6,8 +6,10 @@ The matching of files to issues in a volume
 
 from collections import Counter
 from os.path import basename, isdir
+from pathlib import Path
 from typing import Dict, List, Set, Tuple, Union
 
+from backend.base.custom_exceptions import InvalidKeyValue
 from backend.base.definitions import (FileConstants, FileMatch,
                                       GeneralFileType, SpecialVersion)
 from backend.base.file_extraction import (extract_filename_data,
@@ -32,7 +34,7 @@ def scan_files(
     filepath_filter: List[str] = [],
     del_unmatched_files: bool = True,
     update_websocket: bool = False
-) -> None:
+) -> Dict[str, Union[int, bool]]:
     """Scan inside the volume folder for files and map them to issues.
 
     Args:
@@ -63,7 +65,7 @@ def scan_files(
         if settings.create_empty_volume_folders:
             create_folder(volume_data.folder)
         else:
-            return
+            return {'folder_scanned': False, 'matched': 0, 'unmatched': 0}
 
     volume_issues = volume.get_issues(_skip_files=True)
     volume_issues.sort(key=lambda i: i.calculated_issue_number)
@@ -110,7 +112,9 @@ def scan_files(
         folder=volume_data.folder,
         ext=FileConstants.SCANNABLE_EXTENSIONS
     )
+    scanned_count = 0
     for file in filtered_iter(folder_contents, set(filepath_filter)):
+        scanned_count += 1
         if file in manually_matched_files:
             # File already manually matched to issue(s)
             manually_matched_files_found.add(
@@ -334,7 +338,10 @@ def scan_files(
                 RootFolders()[volume_data.root_folder]
             )
 
-    return
+    issue_files = {file_id for file_id, _ in new_issue_bindings} | manually_matched_files_found
+    recognized_files = issue_files | new_general_bindings.keys() | manually_matched_general_files_found
+    return {'folder_scanned': True, 'matched': len(issue_files),
+            'unmatched': scanned_count - len(recognized_files)}
 
 
 # region Manual Match
@@ -410,6 +417,43 @@ def get_file_matching(volume_id: int) -> List[FileMatch]:
         general_match["forced_match"] = forced
 
     return list(current_matches.values())
+
+
+def delete_managed_files(volume_id: int, paths: List[str]) -> None:
+    """Delete only scannable files selected in the specified volume."""
+    from backend.implementations.volumes import Volume, delete_issue_file
+
+    if not isinstance(paths, list) or not paths or not all(isinstance(path, str) for path in paths):
+        raise InvalidKeyValue('files', 'Select files from Manage Issues')
+
+    folder = Path(Volume(volume_id).vd.folder)
+    if not folder.is_dir():
+        raise InvalidKeyValue('files', 'The volume folder is no longer available')
+    root = folder.resolve()
+    allowed = {row['filepath'] for row in get_file_matching(volume_id)}
+    selection = []
+    cursor = get_db()
+    for path in dict.fromkeys(paths):
+        file = Path(path)
+        if (path not in allowed or not file.is_file()
+                or file.resolve() != root / file.relative_to(folder)):
+            raise InvalidKeyValue('files', 'A selected file is no longer available in this volume')
+        row = cursor.execute('SELECT id FROM files WHERE filepath = ?', (path,)).fetchone()
+        if row:
+            owners = cursor.execute('''SELECT i.volume_id FROM issues i
+                JOIN issues_files f ON f.issue_id = i.id WHERE f.file_id = ?
+                UNION SELECT volume_id FROM volume_files WHERE file_id = ?''', (row[0], row[0]))
+            if any(owner[0] != volume_id for owner in owners):
+                raise InvalidKeyValue('files', 'A selected file is linked to another volume')
+        selection.append((file, row[0] if row else None))
+
+    for file, file_id in selection:
+        if file_id is not None:
+            delete_issue_file(file_id)
+        else:
+            file.unlink()
+        # A later filesystem error must not undo bookkeeping for files already deleted.
+        commit()
 
 
 def set_file_matching(volume_id: int, matches: List[FileMatch]) -> None:

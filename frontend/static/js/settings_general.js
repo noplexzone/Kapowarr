@@ -25,7 +25,7 @@ function fillSettings(api_key) {
 			document.querySelector('#auth-toggle').value = 'password';
 		};
 	});
-	document.querySelector('#theme-input').value = getLocalStorage('theme')['theme'];
+	document.querySelector('#theme-input').value = document.documentElement.dataset.theme;
 };
 
 function saveSettings(api_key) {
@@ -134,5 +134,5 @@ usingApiKey()
 document.querySelector('#theme-input').onchange = e => {
 	const value = document.querySelector('#theme-input').value;
 	setLocalStorage({'theme': value});
-	setupTheme();
+	applyTheme(value);
 };

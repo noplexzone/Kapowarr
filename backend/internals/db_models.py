@@ -42,12 +42,13 @@ class FilesDB:
 
         elif issue_id:
             cursor.execute("""
-                SELECT DISTINCT f.id, filepath, size
+                SELECT f.id, filepath, size
                 FROM files f
                 INNER JOIN issues_files if
                 ON f.id = if.file_id
+                LEFT JOIN issue_preferred_files p ON p.issue_id = if.issue_id
                 WHERE if.issue_id = ?
-                ORDER BY filepath;
+                ORDER BY (p.file_id = f.id) DESC, filepath;
                 """,
                 (issue_id,)
             )

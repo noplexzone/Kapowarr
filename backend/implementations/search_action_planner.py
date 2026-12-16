@@ -17,7 +17,9 @@ class SearchActionPlanner:
         self,
         volume_data: VolumeData,
         issue_data: List[IssueData],
-        wanted_issues: List[int]
+        wanted_issues: List[int],
+        *,
+        exhaustive_issue_fallback: bool = False
     ) -> None:
         """Initialise the planner.
 
@@ -35,6 +37,7 @@ class SearchActionPlanner:
             for issue in issue_data
         }
         self.wanted_issues = wanted_issues
+        self.exhaustive_issue_fallback = exhaustive_issue_fallback
 
         self.using_alt_title = False
         self.max_variations = 1
@@ -114,8 +117,8 @@ class SearchActionPlanner:
 
         if (
             not self.volume_phase
-            and self.stats.new_match_count
             and self.current_issue is not None # For type checking
+            and self.current_issue not in self.stats.remaining_wanted_issues
         ):
             # Match found for issue in issue phase. Next issue.
             self.processed_issues.add(self.current_issue)
@@ -142,7 +145,7 @@ class SearchActionPlanner:
                 self.sequential_failed_variations = 0
                 return (SearchAction.NEXT_TITLE_ALIAS, self._build_keys())
 
-            if not self.found_a_match:
+            if not self.found_a_match and not self.exhaustive_issue_fallback:
                 # No variations yielded matches, not even with alias title
                 return (SearchAction.STOP, self._build_keys())
 
@@ -151,7 +154,6 @@ class SearchActionPlanner:
                 # each remaining issue individually.
                 self.volume_phase = False
                 self.current_issue = self.wanted_issues[0]
-                self.processed_issues.add(self.current_issue)
                 self.page = 1
                 self.variation = 1
                 self.sequential_failed_variations = 0
@@ -159,14 +161,16 @@ class SearchActionPlanner:
 
             elif self.wanted_issues and self.current_issue:
                 # In issue phase, couldn't find issue
-                if self.sequential_failed_issue_searches == 3:
+                if not self.exhaustive_issue_fallback and self.sequential_failed_issue_searches == 3:
                     # Three consecutive searches failed. We're probably
                     # not going to find any of them.
                     return (SearchAction.STOP, self._build_keys())
 
                 # Continue to next one.
                 self.processed_issues.add(self.current_issue)
-                self.current_issue = self.wanted_issues[0]
+                self.current_issue = next((i for i in self.wanted_issues if i not in self.processed_issues), None)
+                if self.current_issue is None:
+                    return (SearchAction.STOP, self._build_keys())
                 self.page = 1
                 self.variation = 1
                 self.sequential_failed_variations = 0

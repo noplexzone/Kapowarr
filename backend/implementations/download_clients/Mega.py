@@ -30,6 +30,7 @@ from backend.base.definitions import (BaseEnum, BrokenClientReason, Constants,
                                       StatusType)
 from backend.base.helpers import Session
 from backend.base.logging import LOGGER
+from backend.base.partial_release import marked_partial
 from backend.implementations.credentials import Credentials
 from backend.implementations.download_client_manager import DownloadClients
 from backend.implementations.download_clients.base import BaseDirectDownload
@@ -1202,6 +1203,7 @@ class MegaDownload(BaseDirectDownload):
         self._download_folder = settings.download_folder
 
         self._mega = self._mega_class(download_link)
+        self.partial_source_name = marked_partial(self._mega.mega_filename)
 
         self._filename_body = ''
         try:

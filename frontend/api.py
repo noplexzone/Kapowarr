@@ -1,17 +1,21 @@
 # -*- coding: utf-8 -*-
 
 from asyncio import run
+from io import BytesIO
+from dataclasses import asdict
 from datetime import datetime
+from functools import partial
 from io import BytesIO
 from os import remove
 from os.path import basename, splitext
 from typing import Any, Dict, List, Tuple, Union
 
-from flask import Blueprint, after_this_request, request, send_file
+from flask import Blueprint, Response, after_this_request, request, send_file
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from backend.base.custom_exceptions import (InvalidDatabaseFile,
                                             InvalidKeyValue, KeyNotFound)
-from backend.base.definitions import (BlocklistReason, BlocklistReasonID,
+from backend.base.definitions import (BlocklistReason, BlocklistReasonID, Constants,
                                       CredentialData, CredentialSource,
                                       DownloadService, DownloadType, FileMatch,
                                       IndexerClientField,
@@ -23,14 +27,28 @@ from backend.base.files import folder_path
 from backend.base.helpers import hash_credential
 from backend.base.logging import LOGGER, get_log_file_contents
 from backend.features.completed_usenet import check_sab_import_paths
+from backend.features.discover import DiscoverUnavailable, discover_releases
+from backend.features.bundle_import import (
+    MAX_MEMBERS, BundleBlocked, BundleBusy, match_bundle_import, rematch_bundle_volume,
+    pending_bundle_count, pending_bundle_imports, resolve_bundle_import, stage_comic_uploads, staged_cover,
+)
 from backend.features.download_queue import (DownloadHandler,
                                              delete_download_history,
                                              get_download_history)
 from backend.features.library_import import (import_library,
                                              propose_library_import)
+from backend.features.comic_metadata_bulk import audit_comic_metadata
+from backend.features.library_health import (ACTIONS, MAX_SELECTION_BYTES,
+                                             audit_library, duplicate_cover,
+                                             preview_duplicate_removal,
+                                             remove_duplicate, save_duplicate_preference)
 from backend.features.mass_edit import MassEditorActionManager
+from backend.features.queue_recovery import cancel_recovery_rows, queue_paused, recovery_rows
+from backend.features.release_calendar import calendar_issues
+from backend.features.scan_credits import (REFERENCES, CreditReviewBlocked, credit_series, metadata_preview_page,
+                                            reviewed_credit_file, scan_credit_page)
 from backend.features.search_full import manual_search
-from backend.features.tasks import (TaskHandler, delete_task_history,
+from backend.features.tasks import (LibraryMaintenance, TaskHandler, delete_task_history,
                                     get_task_history)
 from backend.implementations.blocklist import (add_to_blocklist,
                                                delete_blocklist,
@@ -45,11 +63,15 @@ from backend.implementations.conversion import preview_mass_convert
 from backend.implementations.converters import ConvertersManager
 from backend.implementations.credentials import Credentials
 from backend.implementations.external_client_manager import ExternalClients
-from backend.implementations.file_matching import (get_file_matching,
+from backend.implementations.file_matching import (delete_managed_files, get_file_matching,
                                                    set_file_matching)
 from backend.implementations.indexer_client_manager import IndexerClients
 from backend.implementations.naming import (generate_volume_folder_name,
                                             preview_mass_rename)
+from backend.implementations.quality_profiles import (
+    delete_profile, list_profiles, save_profile, set_volume_profile,
+    validate_profile_id, volume_profile_id,
+)
 from backend.implementations.remote_mapping import RemoteMappings
 from backend.implementations.root_folders import RootFolders
 from backend.implementations.volumes import Library, delete_issue_file
@@ -57,7 +79,7 @@ from backend.internals.db_backup_import import (create_database_copy,
                                                 get_backup, get_backups,
                                                 import_db, import_db_backup)
 from backend.internals.db_models import FilesDB
-from backend.internals.server import Server, StartTypeHandlers
+from backend.internals.server import SearchProgressEvent, Server, StartTypeHandlers, WebSocket
 from backend.internals.settings import Settings, get_about_data
 from backend.internals.status import StatusHandlers
 
@@ -86,13 +108,14 @@ def error_handler(method) -> Any:
     return wrapper
 
 
-def extract_key(request, key: str, check_existence: bool = True) -> Any:
+def extract_key(request, key: str, check_existence: bool = True, *, query_only: bool = False) -> Any:
     """Extract and format a value of a parameter from a request
 
     Args:
         request (Request): The request from which to get the values.
         key (str): The key of which to get and format the value.
         check_existence (bool, optional): Require the key to be given in the request. Defaults to True.
+        query_only (bool, optional): Look in the query string without parsing the body.
 
     Raises:
         KeyNotFound: The key is not found in the request.
@@ -102,7 +125,7 @@ def extract_key(request, key: str, check_existence: bool = True) -> Any:
     Returns:
         Any: The formatted value of the key.
     """
-    value: Any = request.values.get(key)
+    value: Any = (request.args if query_only else request.values).get(key)
     if check_existence and value is None:
         raise KeyNotFound(key)
 
@@ -120,7 +143,7 @@ def extract_key(request, key: str, check_existence: bool = True) -> Any:
 
         elif key == 'api_key':
             if not value or value != Settings().sv.api_key:
-                raise InvalidKeyValue(key, value)
+                raise InvalidKeyValue(key)
 
         elif key == 'sort':
             try:
@@ -192,15 +215,22 @@ def extract_key(request, key: str, check_existence: bool = True) -> Any:
 
 
 # region Authentication
-def auth(method):
+def auth(method=None, *, query_only=False):
     """Used as decorator and, if applied to route, restricts the route to authorized users only
     """
+    if method is None:
+        return partial(auth, query_only=query_only)
+
     def wrapper(*args, **kwargs):
         if not request.path.endswith('/cover'):
             LOGGER.debug(f'{request.method} {request.path}')
 
         try:
-            extract_key(request, 'api_key')
+            header_key = request.headers.get('X-Api-Key')
+            if header_key is None:
+                extract_key(request, 'api_key', query_only=query_only)
+            elif not header_key or header_key != Settings().sv.api_key:
+                raise InvalidKeyValue('api_key')
         except (KeyNotFound, InvalidKeyValue):
             ip = request.environ.get(
                 'HTTP_X_FORWARDED_FOR',
@@ -377,6 +407,9 @@ def api_tasks():
             ):
                 raise InvalidKeyValue('filepath_filter', filepath_filter)
             kwargs['filepath_filter'] = filepath_filter or []
+
+        if TaskClass.action == 'library_maintenance':
+            raise InvalidKeyValue('cmd', TaskClass.action)
 
         if TaskClass.action == 'update_all':
             allow_skipping = data.get('allow_skipping', True)
@@ -902,6 +935,226 @@ def api_indexer(id: int):
 
 
 # region Library Import
+@api.route('/library-health/<action>', methods=['GET', 'POST'])
+@error_handler
+@auth(query_only=True)
+def api_library_health(action):
+    if request.method == 'GET' and action in (*ACTIONS, 'unlinked', 'duplicates'):
+        return return_api(audit_library(action))
+    if request.method == 'POST' and action in ACTIONS:
+        request.max_content_length = MAX_SELECTION_BYTES
+        try:
+            selection = request.get_json()
+        except RequestEntityTooLarge:
+            return return_api({}, 'SelectionTooLarge', 413)
+        if (not isinstance(selection, list) or not selection
+                or any(not isinstance(item, dict)
+                       or type(item.get('volume_id')) is not int or not 0 < item['volume_id'] < 2**63
+                       or not isinstance(item.get('before'), str) or not 0 < len(item['before']) <= 4096
+                       or '\0' in item['before']
+                       or not isinstance(item.get('token'), str) or len(item['token']) != 64
+                       or any(c not in '0123456789abcdef' for c in item['token']) for item in selection)
+                or len({item['before'] for item in selection}) != len(selection)):
+            raise InvalidKeyValue('selection', 'Select distinct reviewed files.')
+        reviewed = [{k: item[k] for k in ('volume_id', 'before', 'token')} for item in selection]
+        job = LibraryMaintenance(action, reviewed)
+        task = TaskHandler().add(job)
+        return return_api({'id': task, 'job_id': job.job_id}, code=201)
+    raise InvalidKeyValue('action', action)
+
+
+def _valid_duplicate_token(token):
+    return (isinstance(token, str) and len(token) == 64
+            and all(ch in '0123456789abcdef' for ch in token))
+
+
+def _credit_references(value):
+    if not isinstance(value, str) or (value and not _valid_duplicate_token(value)):
+        raise InvalidKeyValue('reference', 'Use a lowercase SHA-256 image digest.')
+    return frozenset({value}) if value else REFERENCES
+
+
+@api.route('/library-health/scan-credits/series')
+@error_handler
+@auth(query_only=True)
+def api_credit_series():
+    query = request.args.get('query', '').strip()
+    if not 1 <= len(query) <= 160:
+        raise InvalidKeyValue('query', 'Enter a series title.')
+    return return_api(credit_series(query))
+
+
+@api.route('/library-health/scan-credits/<int:volume_id>')
+@error_handler
+@auth(query_only=True)
+def api_credit_scan(volume_id):
+    after = request.args.get('after', 0, type=int)
+    if not 0 < volume_id < 2**63 or not 0 <= after < 2**63:
+        raise InvalidKeyValue('selection', 'Choose a valid series.')
+    try:
+        return return_api(scan_credit_page(volume_id, after, _credit_references(request.args.get('reference', ''))))
+    except CreditReviewBlocked as error:
+        return return_api({'message': str(error)}, 'CreditReviewBlocked', 409)
+
+
+@api.route('/library-health/comic-info/<int:volume_id>')
+@error_handler
+@auth(query_only=True)
+def api_comic_info_preview(volume_id):
+    after = request.args.get('after', 0, type=int)
+    if not 0 < volume_id < 2**63 or not 0 <= after < 2**63:
+        raise InvalidKeyValue('selection', 'Choose a valid series.')
+    try:
+        return return_api(metadata_preview_page(volume_id, after))
+    except CreditReviewBlocked as error:
+        return return_api({'message': str(error)}, 'CreditReviewBlocked', 409)
+
+
+@api.route('/library-health/comic-info', methods=['GET', 'POST'])
+@error_handler
+@auth(query_only=True)
+def api_comic_info_bulk():
+    def file_id(value):
+        if isinstance(value, str) and 0 < len(value) <= 19 and value.isascii() and value.isdecimal():
+            number = int(value)
+            if number < 2**63 and str(number) == value:
+                return number
+        raise InvalidKeyValue('selection', 'Use valid file IDs and review the selection again.')
+
+    if request.method == 'GET':
+        after = file_id(request.args.get('after', '0'))
+        through = file_id(request.args['through']) if 'through' in request.args else None
+        try:
+            return return_api(audit_comic_metadata(after, through))
+        except CreditReviewBlocked as error:
+            return return_api({'message': str(error)}, 'CreditReviewBlocked', 409)
+
+    request.max_content_length = MAX_SELECTION_BYTES
+    try:
+        data = request.get_json()
+    except RequestEntityTooLarge:
+        return return_api({}, 'SelectionTooLarge', 413)
+    selection = data.get('files') if isinstance(data, dict) and data.get('confirmed') is True else None
+    if not isinstance(selection, list) or not 0 < len(selection) <= 100000:
+        raise InvalidKeyValue('selection', 'Confirm a nonempty selection of reviewed files.')
+    reviewed = {}
+    for row in selection:
+        if not isinstance(row, dict) or not _valid_duplicate_token(row.get('token')):
+            raise InvalidKeyValue('selection', 'Select files from the Metadata review.')
+        id = file_id(row.get('id'))
+        if not id or id in reviewed:
+            raise InvalidKeyValue('selection', 'Select distinct reviewed files.')
+        reviewed[id] = dict(file_id=id, token=row['token'])
+    job = LibraryMaintenance('comic-info', list(reviewed.values()), track_metadata=data.get('track_run') is True)
+    if job.track_metadata:
+        from backend.features.metadata_progress import set_state, start_run
+        if not start_run(job.job_id, len(reviewed)):
+            return return_api({}, 'MetadataRunActive', 409)
+    try:
+        task_id = TaskHandler().add(job)
+    except Exception:
+        if job.track_metadata:
+            set_state(job.job_id, 'interrupted', 'Could not confirm that the run was queued. Review before retrying.')
+        raise
+    return return_api({'id': task_id, 'job_id': job.job_id}, code=201)
+
+
+@api.route('/library-health/metadata-progress')
+@error_handler
+@auth(query_only=True)
+def api_metadata_progress():
+    from backend.features.metadata_progress import read_run
+    return return_api(read_run(details=request.args.get('details') == '1'))
+
+
+@api.route('/library-health/scan-credits/<int:volume_id>/<int:file_id>', methods=['GET', 'POST'])
+@error_handler
+@auth(query_only=True)
+def api_credit_review(volume_id, file_id):
+    download = request.method == 'POST'
+    request.max_content_length = 4096
+    data = request.get_json(silent=True) if download else request.args.to_dict()
+    page = None if download else request.args.get('page', type=int)
+    if (not 0 < volume_id < 2**63 or not 0 < file_id < 2**63 or not isinstance(data, dict)
+            or not _valid_duplicate_token(data.get('token'))
+            or (download and data.get('confirmed') is not True)
+            or (not download and page is None)):
+        raise InvalidKeyValue('selection', 'Review and confirm the exact pages first.')
+    try:
+        result = reviewed_credit_file(volume_id, file_id, _credit_references(data.get('reference', '')),
+                                      data['token'], page)
+    except CreditReviewBlocked as error:
+        return return_api({'message': str(error)}, 'CreditReviewBlocked', 409)
+    if not download:
+        return _review_cover_response(result)
+    stream, name = result
+    response = send_file(stream, mimetype='application/vnd.comicbook+zip',
+                         as_attachment=True, download_name=name, conditional=False)
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response, 200
+
+
+@api.route('/library-health/duplicates/<int:issue_id>/removal', methods=['GET', 'POST'])
+@api.route('/library-health/duplicates/<int:issue_id>/removals', methods=['GET', 'POST'], defaults={'batch': True})
+@error_handler
+@auth(query_only=True)
+def api_duplicate_removal(issue_id, batch=False):
+    keys = ('keep_id',) if batch else ('keep_id', 'remove_id')
+    request.max_content_length = 4096
+    if request.method != 'POST':
+        data = {key: request.args.get(key, type=int) for key in keys}
+        data['token'] = request.args.get('token')
+    else:
+        data = request.get_json(silent=True)
+    if (not isinstance(data, dict) or not 0 < issue_id < 2**63
+            or any(type(data.get(k)) is not int or not 0 < data[k] < 2**63 for k in keys)
+            or not _valid_duplicate_token(data.get('token'))):
+        raise InvalidKeyValue('selection', 'Choose a valid copy to keep and review the removal.')
+    action = remove_duplicate if request.method == 'POST' else preview_duplicate_removal
+    try:
+        return return_api(action(issue_id, data['keep_id'], None if batch else data['remove_id'], data['token']))
+    except BundleBlocked as error:
+        return return_api({'message': str(error)}, 'DuplicateRemovalBlocked', 409)
+
+
+@api.route('/library-health/duplicates/<int:issue_id>/files/<int:file_id>/cover', methods=['GET'])
+@error_handler
+@auth
+def api_duplicate_cover(issue_id, file_id):
+    token = request.args.get('token')
+    if not (0 < issue_id < 2**63 and 0 < file_id < 2**63 and _valid_duplicate_token(token)):
+        return _review_cover_response(None)
+    return _review_cover_response(duplicate_cover(issue_id, file_id, token))
+
+
+@api.route('/library-health/duplicates/<int:issue_id>/preference', methods=['PUT'])
+@error_handler
+@auth(query_only=True)
+def api_duplicate_preference(issue_id):
+    request.max_content_length = 4096
+    data = request.get_json(silent=True)
+    if (not 0 < issue_id < 2**63 or not isinstance(data, dict)
+            or type(data.get('file_id')) is not int or not 0 < data['file_id'] < 2**63
+            or not _valid_duplicate_token(data.get('token'))):
+        raise InvalidKeyValue('selection', 'Choose a file from the reviewed issue.')
+    result = save_duplicate_preference(issue_id, data['file_id'], data['token'])
+    if result is None:
+        return return_api({'message': 'The linked files changed. Refresh the scan and compare again.'},
+                          'DuplicateReviewChanged', 409)
+    return return_api(result)
+
+
+@api.route('/library-health/jobs/<job_id>', methods=['GET'])
+@error_handler
+@auth
+def api_library_health_job(job_id):
+    result = TaskHandler().get_maintenance_result(job_id)
+    if result is None:
+        return return_api({}, 'ResultUnavailable', 404)
+    return return_api(result)
+
+
 @api.route('/libraryimport', methods=['GET', 'POST'])
 @error_handler
 @auth
@@ -1098,8 +1351,63 @@ def api_library_filter(id: int):
 @error_handler
 @auth
 def api_missing_issues():
-    rows, has_more = Library.get_missing_issues(extract_key(request, 'offset', False))
-    return return_api({'issues': rows, 'has_more': has_more})
+    recent = request.args.get('recent', 'false')
+    if recent not in ('true', 'false'):
+        raise InvalidKeyValue('recent')
+    rows, has_more, total = Library.get_missing_issues(
+        extract_key(request, 'offset', False), recent == 'true', request.args.get('search', '')
+    )
+    return return_api({'issues': rows, 'has_more': has_more, 'total': total})
+
+
+@api.route('/discover', methods=['GET'])
+@error_handler
+@auth
+def api_discover():
+    try:
+        return return_api(discover_releases(request.args.get('before')))
+    except DiscoverUnavailable as exc:
+        return return_api({'retry_at': exc.retry_at}, error='DiscoverUnavailable', code=503)
+
+
+@api.route('/calendar', methods=['GET'])
+@error_handler
+@auth
+def api_calendar():
+    monitored = request.args.get('monitored', 'true')
+    if monitored not in ('true', 'false'):
+        raise InvalidKeyValue('monitored')
+    start, end = (request.args.get(key, '') for key in ('start', 'end'))
+    return return_api({
+        'issues': calendar_issues(start, end, monitored == 'true'),
+        'date_type': Settings().sv.date_type.value,
+    })
+
+
+@api.route('/quality-profiles', methods=['GET', 'POST'])
+@error_handler
+@auth
+def api_quality_profiles():
+    if request.method == 'GET':
+        return return_api([asdict(profile) for profile in list_profiles()])
+    profile = save_profile(request.get_json())
+    assert profile is not None
+    return return_api(asdict(profile), code=201)
+
+
+@api.route('/quality-profiles/<int:id>', methods=['PUT', 'DELETE'])
+@error_handler
+@auth
+def api_quality_profile(id: int):
+    if not 1 <= id < 2**63:
+        raise InvalidKeyValue('quality_profile_id')
+    if request.method == 'PUT':
+        profile = save_profile(request.get_json(), id)
+        if profile is not None:
+            return return_api(asdict(profile))
+    elif delete_profile(id):
+        return return_api({})
+    return return_api({'id': id}, error='QualityProfileNotFound', code=404)
 
 
 @api.route('/volumes/stats', methods=['GET'])
@@ -1118,10 +1426,13 @@ def api_volume(id: int):
 
     if request.method == 'GET':
         volume_info = volume.get_public_data()
+        volume_info['quality_profile_id'] = volume_profile_id(id)
         return return_api(volume_info)
 
     elif request.method == 'PUT':
         edit_info: Dict[str, Any] = request.get_json()
+        profile_id = (validate_profile_id(edit_info['quality_profile_id'])
+                      if 'quality_profile_id' in edit_info else None)
 
         if 'root_folder' in edit_info:
             volume.change_root_folder(edit_info['root_folder'])
@@ -1146,8 +1457,10 @@ def api_volume(id: int):
         volume.update({
             k: v
             for k, v in edit_info.items()
-            if k not in ('root_folder', 'volume_folder', 'monitoring_scheme')
+            if k not in ('root_folder', 'volume_folder', 'monitoring_scheme', 'quality_profile_id')
         })
+        if profile_id is not None:
+            set_volume_profile(id, profile_id)
         return return_api(None)
 
     elif request.method == 'DELETE':
@@ -1165,6 +1478,20 @@ def api_volume_cover(id: int):
         cover,
         mimetype='image/jpeg'
     ), 200
+
+
+@api.route('/issues/<int:id>/cover', methods=['GET'])
+@error_handler
+@auth
+def api_issue_cover(id: int):
+    issue = Library.get_issue(id).get_data()
+    try:
+        provider = ComicVine()
+        with provider.ssn:
+            cover = run(provider.fetch_issue_cover(issue.comicvine_id))
+    except InvalidKeyValue:
+        cover = None
+    return return_api({'url': cover})
 
 
 @api.route('/issues/<int:id>', methods=['GET', 'PUT'])
@@ -1187,8 +1514,35 @@ def api_issues(id: int):
         return return_api(result)
 
 
+@api.route('/volumes/<int:id>/import-files', methods=['POST'])
+@error_handler
+@auth(query_only=True)
+def api_upload_comics(id: int):
+    if request.mimetype != 'multipart/form-data':
+        raise InvalidKeyValue('files', None)
+    limit = Constants.COMIC_UPLOAD_REQUEST_BYTES
+    if request.content_length is None:
+        return return_api({'message': 'Upload requires a content length.'}, 'UploadLengthRequired', 411)
+    try:
+        if request.content_length > limit:
+            raise RequestEntityTooLarge()
+        request.max_content_length = limit
+        request.max_form_parts = Constants.COMIC_UPLOAD_MAX_FILES
+        group = stage_comic_uploads(id, request.files.getlist('files'))
+    except RequestEntityTooLarge:
+        return return_api({'message': f'Select at most {Constants.COMIC_UPLOAD_MAX_FILES} files '
+                                     f'and {Constants.COMIC_UPLOAD_MAX_GIB} GiB per batch.'}, 'UploadTooLarge', 413)
+    except BundleBusy as e:
+        return return_api({'message': str(e)}, 'ImportBusy', 409)
+    except BundleBlocked as e:
+        return return_api({'message': str(e)}, 'UploadBlocked', 400)
+    except OSError:
+        return return_api({'message': 'Could not stage the upload. Check server storage and permissions.'}, 'UploadBlocked', 409)
+    return return_api({'group': group}, code=201)
+
+
 # region Manual File Match
-@api.route('/volumes/<int:id>/manualmatch', methods=['GET', 'PUT'])
+@api.route('/volumes/<int:id>/manualmatch', methods=['GET', 'PUT', 'DELETE'])
 @error_handler
 @auth
 def api_manual_match(id: int):
@@ -1197,6 +1551,10 @@ def api_manual_match(id: int):
     if request.method == 'GET':
         result = get_file_matching(id)
         return return_api(result)
+
+    elif request.method == 'DELETE':
+        delete_managed_files(id, request.get_json())
+        return return_api({})
 
     elif request.method == 'PUT':
         file_matching_changes = request.get_json()
@@ -1280,8 +1638,22 @@ def api_convert_issue(id: int):
 @auth
 def api_volume_manual_search(id: int):
     Library.get_volume(id)
-    result = manual_search(id)
-    return return_api(result)
+    return _manual_search_response(id)
+
+
+def _manual_search_response(volume_id: int, issue_id=None):
+    if request.args.get('details') != 'true':
+        return return_api(manual_search(volume_id, issue_id))
+    search_id = request.args.get('search_id', '')
+    if search_id and (len(search_id) != 32 or any(c not in '0123456789abcdef' for c in search_id)):
+        raise InvalidKeyValue('search_id')
+
+    def report(phase):
+        WebSocket().emit(SearchProgressEvent(search_id, phase))
+
+    details = {}
+    results = manual_search(volume_id, issue_id, details=details, progress=report if search_id else None)
+    return return_api({'releases': results, **details})
 
 
 @api.route('/volumes/<int:id>/download', methods=['POST'])
@@ -1337,11 +1709,7 @@ def _manual_download(volume_id: int, issue_id: Union[int, None]):
 @auth
 def api_issue_manual_search(id: int):
     volume_id = Library.get_issue(id).get_data().volume_id
-    result = manual_search(
-        volume_id,
-        id
-    )
-    return return_api(result)
+    return _manual_search_response(volume_id, id)
 
 
 @api.route('/issues/<int:id>/download', methods=['POST'])
@@ -1367,6 +1735,17 @@ def api_downloads():
         return return_api({})
 
 
+@api.route('/activity/queue/recovery', methods=['GET', 'POST'])
+@error_handler
+@auth(query_only=True)
+def api_queue_recovery():
+    if not queue_paused():
+        return return_api({}, 'QueueRecoveryDisabled', 409)
+    if request.method == 'GET':
+        return return_api(recovery_rows())
+    return return_api(cancel_recovery_rows(request.get_json(silent=True)))
+
+
 @api.route(
     '/activity/queue/<int:download_id>',
     methods=['GET', 'PUT', 'DELETE']
@@ -1387,12 +1766,17 @@ def api_delete_download(download_id: int):
 
     elif request.method == 'DELETE':
         data: Dict[str, Any] = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            raise InvalidKeyValue('request body')
         blocklist = data.get('blocklist', False)
         if not isinstance(blocklist, bool):
             raise InvalidKeyValue('blocklist', blocklist)
+        search = data.get('search', False)
+        if not isinstance(search, bool):
+            raise InvalidKeyValue('search', search)
 
-        download_handler.remove(download_id, blocklist)
-        return return_api({})
+        task_id = download_handler.remove(download_id, blocklist, search)
+        return return_api({'search_task_id': task_id} if task_id is not None else {})
 
 
 @api.route('/activity/queue/<int:download_id>/import', methods=['POST'])
@@ -1400,6 +1784,125 @@ def api_delete_download(download_id: int):
 @auth
 def api_import_completed_download(download_id: int):
     DownloadHandler().import_completed(download_id)
+    return return_api({})
+
+
+@api.route('/activity/queue/<int:download_id>/import/review', methods=['GET', 'POST'])
+@error_handler
+@auth
+def api_review_completed_download(download_id: int):
+    handler = DownloadHandler()
+    if request.method == 'GET':
+        return return_api(handler.review_completed(download_id))
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise InvalidKeyValue('match', None)
+    if data.get('action') == 'stage':
+        token = data.get('token')
+        if not isinstance(token, str) or len(token) != 64:
+            raise InvalidKeyValue('token', None)
+        return return_api({'group': handler.stage_completed_review(download_id, token)})
+    volume_id, issue_id, token = data.get('volume_id'), data.get('issue_id'), data.get('token')
+    if (type(volume_id) is not int or volume_id <= 0 or type(issue_id) is not int or issue_id <= 0
+            or not isinstance(token, str) or len(token) != 64):
+        raise InvalidKeyValue('match', None)
+    handler.import_completed(download_id, (volume_id, issue_id, token))
+    return return_api({})
+
+
+def _review_cover_response(image):
+    if image is None:
+        return Response(status=404, headers={'Cache-Control': 'no-store'}), 404
+    response = send_file(BytesIO(image), mimetype='image/jpeg', conditional=False)
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response, 200
+
+
+@api.route('/activity/queue/<int:download_id>/import/review/cover', methods=['GET'])
+@error_handler
+@auth
+def api_completed_review_cover(download_id: int):
+    token = request.args.get('token', '')
+    if len(token) != 64:
+        return _review_cover_response(None)
+    return _review_cover_response(DownloadHandler().completed_review_cover(download_id, token))
+
+
+@api.route('/activity/bundle-imports/<int:entry_id>/cover', methods=['GET'])
+@error_handler
+@auth
+def api_staged_cover(entry_id: int):
+    return _review_cover_response(staged_cover(entry_id))
+
+
+@api.route('/activity/queue/count', methods=['GET'])
+@error_handler
+@auth
+def api_queue_count():
+    return return_api(len(DownloadHandler().queue) + pending_bundle_count())
+
+
+@api.route('/activity/bundle-imports', methods=['GET'])
+@error_handler
+@auth
+def api_bundle_imports():
+    return return_api(pending_bundle_imports())
+
+
+@api.route('/activity/bundle-imports/volume', methods=['POST'])
+@error_handler
+@auth
+def api_rematch_bundle_volume():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise InvalidKeyValue('volume', None)
+    volume_id, files = data.get('volume_id'), data.get('files')
+    if type(volume_id) is not int or volume_id <= 0:
+        raise InvalidKeyValue('volume_id', None)
+    if not isinstance(files, list) or not 1 <= len(files) <= MAX_MEMBERS:
+        raise InvalidKeyValue('files', None)
+    entries = {}
+    for file in files:
+        if not isinstance(file, dict):
+            raise InvalidKeyValue('files', None)
+        entry_id, token = file.get('id'), file.get('token')
+        if (type(entry_id) is not int or not 1 <= entry_id <= 2**63 - 1 or entry_id in entries
+                or not isinstance(token, str) or len(token) != 64):
+            raise InvalidKeyValue('files', None)
+        entries[entry_id] = token
+    try:
+        rematch_bundle_volume(volume_id, entries.items())
+    except (BundleBlocked, OSError) as e:
+        message = str(e) if isinstance(e, BundleBlocked) else 'Could not review the staged files. Refresh the queue and try again.'
+        return {'error': 'BundleImportBlocked', 'result': {'message': message}}, 409
+    return return_api({})
+
+
+@api.route('/activity/bundle-imports/<int:entry_id>', methods=['POST'])
+@error_handler
+@auth
+def api_bundle_import(entry_id: int):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise InvalidKeyValue('action', None)
+    action = data.get('action')
+    token = data.get('token')
+    if action not in ('import', 'discard', 'match') or (action != 'discard' and not isinstance(token, str)):
+        raise InvalidKeyValue('action', action)
+    volume_id, issue_id = data.get('volume_id'), data.get('issue_id')
+    if action == 'match' and (type(volume_id) is not int or volume_id <= 0
+                              or (issue_id is not None and (type(issue_id) is not int or issue_id <= 0))):
+        raise InvalidKeyValue('match', None)
+    try:
+        if action == 'match':
+            match_bundle_import(entry_id, volume_id, issue_id, token)
+        else:
+            resolve_bundle_import(entry_id, action, token)
+    except BundleBlocked as e:
+        return {'error': 'BundleImportBlocked', 'result': {'message': str(e)}}, 409
+    except OSError:
+        return {'error': 'BundleImportBlocked', 'result': {'message': 'Could not update the library or staged file. Check filesystem permissions and refresh Activity.'}}, 409
     return return_api({})
 
 
@@ -1412,7 +1915,8 @@ def api_download_history():
         issue_id: int = extract_key(request, 'issue_id', False)
         offset: int = extract_key(request, 'offset', False)
         result, has_more = get_download_history(
-            volume_id, issue_id, offset, request.args.get('outcome')
+            volume_id, issue_id, offset, request.args.get('outcome'),
+            **{key: request.args.get(key, '') for key in ('search', 'source', 'start', 'end')}
         )
         return {'error': None, 'result': result, 'has_more': has_more}, 200
 
@@ -1437,7 +1941,10 @@ def api_blocklist():
     if request.method == 'GET':
         offset = extract_key(request, 'offset', False)
 
-        blocklist = get_blocklist(offset)
+        search = request.args.get('search', '')
+        if len(search) > 500:
+            raise InvalidKeyValue('search', None)
+        blocklist = get_blocklist(offset, search)
         result = [
             b.todict()
             for b in blocklist

@@ -1,4 +1,5 @@
-"""Named presets for the existing library filters."""
+"""Shared, named library filters and their typed condition schema."""
+from json import dumps, loads
 from sqlite3 import IntegrityError
 from typing import Any, Dict, List, Optional
 
@@ -7,28 +8,93 @@ from backend.base.definitions import LibraryFilter
 from backend.internals.db import get_db
 
 
+MAX_RULES = 20
+OPERATORS = {
+    'text': {'contains': 'contains', 'not_contains': 'does not contain',
+             'eq': 'is', 'ne': 'is not', 'starts': 'starts with', 'not_starts': 'does not start with',
+             'ends': 'ends with', 'not_ends': 'does not end with'},
+    'integer': {'eq': '=', 'gt': '>', 'gte': '≥', 'lt': '<', 'lte': '≤', 'ne': '≠'},
+    'choice': {'eq': 'is', 'ne': 'is not'},
+}
+FIELDS = {
+    'monitored': {'label': 'Monitored', 'kind': 'boolean'},
+    'title': {'label': 'Title', 'kind': 'text'},
+    'publisher': {'label': 'Publisher', 'kind': 'text'},
+    'year': {'label': 'Year', 'kind': 'integer', 'min': 1, 'max': 9999},
+    'volume_number': {'label': 'Volume Number', 'kind': 'integer'},
+    'comicvine_id': {'label': 'Comic Vine ID', 'kind': 'integer', 'min': 1},
+    'quality_profile_name': {'label': 'Quality Profile', 'kind': 'text'},
+    'folder': {'label': 'Path', 'kind': 'text'},
+    'root_folder': {'label': 'Root Folder Path', 'kind': 'root'},
+    'missing_issues': {'label': 'Missing Issues', 'kind': 'integer'},
+    'issue_count': {'label': 'Issue Count', 'kind': 'integer'},
+    'issue_count_monitored': {'label': 'Issues Monitored', 'kind': 'integer'},
+    'issues_downloaded': {'label': 'Issues Downloaded', 'kind': 'integer'},
+    'wanted': {'label': 'Wanted', 'kind': 'boolean'},
+    'monitor_new_issues': {'label': 'Monitor New Issues', 'kind': 'boolean'},
+    'issue_progress': {'label': 'Issue Progress (%)', 'kind': 'integer', 'max': 100},
+    'size_mib': {'label': 'Size on Disk (MiB)', 'kind': 'integer'},
+}
+
+
+def _normalize_rules(rules):
+    if not isinstance(rules, list) or not 1 <= len(rules) <= MAX_RULES:
+        raise InvalidKeyValue('rules')
+    result = []
+    for rule in rules:
+        if not isinstance(rule, dict) or rule.keys() != {'field', 'operator', 'value'}:
+            raise InvalidKeyValue('rules')
+        field, op, value = rule['field'], rule['operator'], rule['value']
+        spec = FIELDS.get(field) if isinstance(field, str) else None
+        if not spec:
+            raise InvalidKeyValue('rules')
+        kind = spec['kind']
+        if not isinstance(op, str) or op not in OPERATORS.get(kind, OPERATORS['choice']):
+            raise InvalidKeyValue('rules')
+        if kind == 'text':
+            if not isinstance(value, str) or not 1 <= len(value.strip()) <= 255:
+                raise InvalidKeyValue('rules')
+            value = value.strip()
+        elif kind == 'boolean':
+            if type(value) is not bool:
+                raise InvalidKeyValue('rules')
+        elif type(value) is not int or not spec.get('min', int(kind == 'root')) <= value <= spec.get('max', 2**53 - 1):
+            raise InvalidKeyValue('rules')
+        result.append({'field': field, 'operator': op, 'value': value})
+    return result
+
+
 def list_library_filters() -> List[Dict[str, Any]]:
-    rows = get_db().execute('''SELECT id, name, builtin, publisher, year, root, missing
-        FROM library_filters ORDER BY name_key;''').fetchalldict()
+    rows = get_db().execute(_SELECT + ' ORDER BY name_key').fetchalldict()
     return [_preset(row) for row in rows]
 
 
+_SELECT = """SELECT library_filters.*, rules FROM library_filters
+             LEFT JOIN library_filter_rules ON filter_id = id"""
+
+
 def _preset(row) -> Dict[str, Any]:
-    return {'id': row['id'], 'name': row['name'], 'builtin': row['builtin'],
-            'criteria': {key: row[key] for key in ('publisher', 'year', 'root', 'missing')}}
+    preset = {'id': row['id'], 'name': row['name'], 'builtin': row['builtin'],
+              'criteria': {key: row[key] for key in ('publisher', 'year', 'root', 'missing')}}
+    if row['rules'] is not None:
+        preset['rules'] = loads(row['rules'])
+    return preset
 
 
 def save_library_filter(data: Any, filter_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
-    if not isinstance(data, dict) or not isinstance(data.get('criteria'), dict):
+    if not isinstance(data, dict):
+        raise InvalidKeyValue('criteria')
+    rules = _normalize_rules(data['rules']) if 'rules' in data else None
+    if rules is None and not isinstance(data.get('criteria'), dict):
         raise InvalidKeyValue('criteria')
     name = data.get('name')
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60:
         raise InvalidKeyValue('name')
     name = name.strip()
-    builtin = data.get('builtin', '')
+    builtin = '' if rules else data.get('builtin', '')
     if builtin not in ('', *(item.name.lower() for item in LibraryFilter)):
         raise InvalidKeyValue('builtin')
-    criteria = data['criteria']
+    criteria = {} if rules else data['criteria']
     if criteria.keys() - {'publisher', 'year', 'root', 'missing'}:
         raise InvalidKeyValue('criteria')
     publisher = criteria.get('publisher', '')
@@ -41,7 +107,7 @@ def save_library_filter(data: Any, filter_id: Optional[int] = None) -> Optional[
         raise InvalidKeyValue('root')
     if type(missing) is not bool:
         raise InvalidKeyValue('missing')
-    if not (builtin or publisher.strip() or year or root or missing):
+    if not (rules or builtin or publisher.strip() or year or root or missing):
         raise InvalidKeyValue('criteria')
 
     cursor = get_db()
@@ -49,8 +115,12 @@ def save_library_filter(data: Any, filter_id: Optional[int] = None) -> Optional[
         # Resolve the root and write in one transaction so concurrent removal
         # cannot leave a preset pointing at an ID that SQLite can reuse.
         with cursor:
-            if root is not None and not cursor.execute('SELECT id FROM root_folders WHERE id=?;', (root,)).exists():
-                raise InvalidKeyValue('root')
+            roots = {rule['value'] for rule in rules or () if rule['field'] == 'root_folder'}
+            if root is not None:
+                roots.add(root)
+            for folder in roots:
+                if not cursor.execute('SELECT id FROM root_folders WHERE id=?;', (folder,)).exists():
+                    raise InvalidKeyValue('rules' if rules else 'root')
             values = (name, name.casefold(), builtin, publisher.strip(), year, root, missing)
             if filter_id is None:
                 cursor.execute('''INSERT INTO library_filters (name, name_key, builtin, publisher, year, root, missing)
@@ -59,7 +129,11 @@ def save_library_filter(data: Any, filter_id: Optional[int] = None) -> Optional[
             elif not cursor.execute('''UPDATE library_filters SET name=?, name_key=?, builtin=?, publisher=?,
                     year=?, root=?, missing=? WHERE id=?;''', (*values, filter_id)).rowcount:
                 return None
-            return _preset(cursor.execute('SELECT * FROM library_filters WHERE id=?;', (filter_id,)).fetchone())
+            if rules:
+                cursor.execute('INSERT OR REPLACE INTO library_filter_rules VALUES (?, ?);', (filter_id, dumps(rules)))
+            else:
+                cursor.execute('DELETE FROM library_filter_rules WHERE filter_id=?;', (filter_id,))
+            return _preset(cursor.execute(_SELECT + ' WHERE id=?', (filter_id,)).fetchone())
     except IntegrityError:
         raise InvalidKeyValue('name', 'A filter with this name already exists') from None
 

@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from asyncio import run
 from datetime import datetime, timedelta
-from functools import lru_cache
+from html import unescape
 from io import BytesIO
+from os import unlink
 from os.path import dirname, exists, isdir, relpath
 from re import IGNORECASE, compile
 from time import time
@@ -49,12 +50,28 @@ from backend.internals.settings import Settings
 # autopep8: off
 ONE_DAY = timedelta(days=1)
 THIRTY_DAYS = timedelta(days=30)
-split_regex = compile(r'(?<!vs)(?<!r\.i\.p)(?:(?<=[\.!\?])\s|(?<=[\.!\?]</p>)(?!$))', IGNORECASE)
-remove_link_regex = compile(r'<a[^>]*>.*?</a>', IGNORECASE)
 annual_regex = compile(r'\bannual\b', IGNORECASE)
-omnibus_regex = compile(r'\bomnibus\b', IGNORECASE)
-os_regex = compile(r'(?<!preceding\s)\bone[\- ]?shot\b(?!\scollections?)', IGNORECASE)
-hc_regex = compile(r'(?<!preceding\s)\bhard[\- ]?cover\b(?!\scollections?)', IGNORECASE)
+html_tag_regex = compile(r'<[^>]+>')
+format_labels = {
+    SpecialVersion.TPB: r'tpb|trade[\s-]+paperback',
+    SpecialVersion.OMNIBUS: r'omnibus',
+    SpecialVersion.ONE_SHOT: r'one[\s-]*shot',
+    SpecialVersion.HARD_COVER: r'hard[\s-]*cover',
+}
+format_patterns = tuple(
+    (
+        version,
+        compile(rf'\b(?:{label})(?:\s+(?:edition|(?:vol(?:ume)?\.?\s*)?\d+))?[)\]]?\s*$', IGNORECASE),
+        compile(rf'^(?:(?:this is|published as)\s+)?(?:an?\s+)?(?:{label})'
+                r'(?=\s*(?:[.,:;]|$)|\s+(?:collecting|which\s+(?:collects|reprints)|'
+                r'that\s+(?:collects|reprints)|edition|special)\b)', IGNORECASE),
+    )
+    for version, label in format_labels.items()
+)
+issue_format_labels = {'tpb': SpecialVersion.TPB, 'tradepaperback': SpecialVersion.TPB,
+                       'omnibus': SpecialVersion.OMNIBUS, 'os': SpecialVersion.ONE_SHOT,
+                       'oneshot': SpecialVersion.ONE_SHOT, 'hc': SpecialVersion.HARD_COVER,
+                       'hardcover': SpecialVersion.HARD_COVER}
 vol_regex = compile(r'^v(?:ol(?:ume)?)?\.?\s(?:\d+|(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)[-\s]{0,1})+)(?:\:\s|$)', IGNORECASE)
 # autopep8: on
 
@@ -89,7 +106,6 @@ class Issue:
         return
 
     @classmethod
-    @lru_cache(maxsize=3)
     def from_volume_and_calc_number(
         cls,
         volume_id: int,
@@ -455,8 +471,9 @@ class Volume:
                     ON f.id = if.file_id
                 INNER JOIN issues i
                     ON if.issue_id = i.id
+                LEFT JOIN issue_preferred_files p ON p.issue_id = i.id
                 WHERE i.volume_id = ?
-                ORDER BY filepath;
+                ORDER BY i.id, (p.file_id = f.id) DESC, filepath;
                 """,
                 (self.id,)
             )
@@ -696,6 +713,12 @@ class Volume:
         root_folders = RootFolders()
         current_root_folder = root_folders[volume_data.root_folder]
         new_root_folder = root_folders[new_root_folder_id]
+        from backend.implementations.naming import choose_volume_folder
+
+        get_db().execute('UPDATE volumes SET folder = folder WHERE id = ?;', (self.id,))
+        new_folder = choose_volume_folder(
+            new_root_folder, volume_data, relpath(volume_data.folder, current_root_folder)
+        )
 
         LOGGER.info(
             "Changing root folder of volume %d from %s to %s",
@@ -705,8 +728,8 @@ class Volume:
         # Move files
         file_changes = change_basefolder(
             (f["filepath"] for f in self.get_all_files()),
-            current_root_folder,
-            new_root_folder
+            volume_data.folder,
+            new_folder
         )
         for old_name, new_name in file_changes.items():
             rename_file(
@@ -720,11 +743,6 @@ class Volume:
         FilesDB.update_filepaths(file_changes)
 
         # Update volume data in database
-        new_folder = change_basefolder(
-            (volume_data.folder,),
-            current_root_folder,
-            new_root_folder
-        )[volume_data.folder]
         self.update({
             'root_folder': new_root_folder_id,
             'folder': new_folder
@@ -756,12 +774,14 @@ class Volume:
             new_volume_folder (Union[str, None]): The new folder, or `None` if
                 the default folder should be generated and used.
         """
-        from backend.implementations.naming import generate_volume_folder_path
+        from backend.implementations.naming import choose_volume_folder
 
+        get_db().execute('UPDATE volumes SET folder = folder WHERE id = ?;', (self.id,))
         volume_data = self.get_data()
         root_folder = RootFolders()[volume_data.root_folder]
         current_volume_folder = volume_data.folder
-        new_volume_folder = generate_volume_folder_path(
+        custom_folder = new_volume_folder is not None
+        new_volume_folder = choose_volume_folder(
             root_folder, volume_data, new_volume_folder
         )
 
@@ -792,7 +812,7 @@ class Volume:
 
         # Update volume data in database
         self.update({
-            'custom_folder': new_volume_folder is not None,
+            'custom_folder': custom_folder,
             'folder': new_volume_folder
         })
 
@@ -878,32 +898,57 @@ class Volume:
 
 
 # region Library
-# Used by the Wanted page and the library's Wanted filters. Completion counts
-# intentionally still cover the entire monitored collection.
-MISSING_ISSUE = """
+# The issue-level Wanted page lists monitored, published issues. The library
+# Wanted filter uses monitored issue progress without a publication-date check.
+# The separate missing_issues count includes unmonitored catalog gaps.
+UNLINKED_ISSUE = "NOT EXISTS (SELECT 1 FROM issues_files WHERE issue_id = i.id)"
+MISSING_ISSUE = f"""
     volumes.monitored = 1 AND i.monitored = 1
     AND date(i.date, '+0 days') = i.date
     AND i.date <= date('now')
-    AND NOT EXISTS (SELECT 1 FROM issues_files WHERE issue_id = i.id)
+    AND {UNLINKED_ISSUE}
 """
 MISSING_PAGE_SIZE = 50
 
 
 class Library:
     @staticmethod
-    def get_missing_issues(offset: int = 0) -> Tuple[List[Dict[str, Any]], bool]:
+    def get_missing_issues(
+        offset: int = 0, recent: bool = False, search: str = ''
+    ) -> Tuple[List[Dict[str, Any]], bool, int]:
         if not 0 <= offset <= (2**63 - 1) // MISSING_PAGE_SIZE:
             raise InvalidKeyValue('offset')
-        rows = get_db().execute(f"""
-            SELECT i.id, i.volume_id, i.issue_number, i.title, i.date,
-                   volumes.title AS volume_title, volumes.year AS volume_year,
-                   volumes.volume_number
+        if len(search) > 300:
+            raise InvalidKeyValue('search')
+        params = {'recent': recent, 'search': search.strip(),
+                  'offset': offset * MISSING_PAGE_SIZE, 'limit': MISSING_PAGE_SIZE}
+        matching = f"""
             FROM issues i JOIN volumes ON volumes.id = i.volume_id
-            WHERE {MISSING_ISSUE}
-            ORDER BY i.date, volumes.title COLLATE NOCASE, i.calculated_issue_number, i.id
-            LIMIT ? OFFSET ?;
-            """, (MISSING_PAGE_SIZE + 1, offset * MISSING_PAGE_SIZE)).fetchalldict()
-        return rows[:MISSING_PAGE_SIZE], len(rows) > MISSING_PAGE_SIZE
+            WHERE {MISSING_ISSUE} AND (NOT :recent OR i.date >= date('now', '-29 days'))
+            AND (:search = '' OR instr(lower(volumes.title), lower(:search)) > 0
+                 OR instr(lower(i.title), lower(:search)) > 0
+                 OR instr(lower(volumes.title || ' #' || i.issue_number), lower(:search)) > 0
+                 OR i.issue_number = ltrim(:search, '#'))
+        """
+        rows = get_db().execute(f"""
+            WITH matching AS (
+                SELECT i.id, i.volume_id, i.issue_number, i.title, i.date,
+                       volumes.title AS volume_title, volumes.year AS volume_year,
+                       volumes.volume_number, i.calculated_issue_number
+                {matching}
+            ), page AS (
+                SELECT * FROM matching
+                ORDER BY date DESC, volume_title COLLATE NOCASE, calculated_issue_number, id
+                LIMIT :limit OFFSET :offset
+            )
+            SELECT page.*, totals.total FROM (SELECT COUNT(*) AS total FROM matching) totals
+            LEFT JOIN page ON 1 = 1
+            ORDER BY date DESC, volume_title COLLATE NOCASE, calculated_issue_number, id;
+            """, params).fetchalldict()
+        total = rows[0]['total']
+        issues = [{key: value for key, value in row.items() if key not in ('total', 'calculated_issue_number')}
+                  for row in rows if row['id'] is not None]
+        return issues, (offset + 1) * MISSING_PAGE_SIZE < total, total
 
     @classmethod
     def get_public_volumes(
@@ -963,6 +1008,9 @@ class Library:
                 volume_number, description,
                 monitored, monitor_new_issues,
                 folder, root_folder,
+                (SELECT name FROM quality_profiles WHERE id = COALESCE(
+                    (SELECT profile_id FROM volume_quality_profiles WHERE volume_id = volumes.id), 1
+                )) AS quality_profile_name,
                 (
                     SELECT COUNT(id) FROM vol_issues
                 ) AS issue_count,
@@ -977,7 +1025,7 @@ class Library:
                 ) AS issues_downloaded_monitored,
                 (
                     SELECT COUNT(*) FROM issues i
-                    WHERE i.volume_id = volumes.id AND {MISSING_ISSUE}
+                    WHERE i.volume_id = volumes.id AND {UNLINKED_ISSUE}
                 ) AS missing_issues,
                 (
                     SELECT SUM(size) FROM (SELECT DISTINCT id, size FROM issues_to_files)
@@ -1168,7 +1216,7 @@ class Library:
         Returns:
             int: The ID of the new volume.
         """
-        from backend.implementations.naming import generate_volume_folder_path
+        from backend.implementations.naming import choose_volume_folder
 
         LOGGER.info(
             'Adding a volume to the library: '
@@ -1287,10 +1335,11 @@ class Library:
                 special_version = determine_special_version(volume.id)
             volume.update({'special_version': special_version})
 
-            folder = generate_volume_folder_path(
+            folder = choose_volume_folder(
                 root_folder.folder,
                 volume.get_data(),
-                volume_folder
+                volume_folder,
+                allow_existing_custom=True
             )
             volume.update({'folder': folder})
 
@@ -1328,73 +1377,50 @@ def determine_special_version(volume_id: int) -> SpecialVersion:
     """
     volume = Volume(volume_id)
     volume_data = volume.get_data()
-    issues = volume.get_issues()
-    one_issue = len(issues) == 1
-
+    issues = volume.get_issues(_skip_files=True)
     if issues and all(
         vol_regex.search(i.title or '')
         for i in issues
     ):
         return SpecialVersion.VOLUME_AS_ISSUE
 
-    if one_issue:
-        if omnibus_regex.search(volume_data.title):
-            return SpecialVersion.OMNIBUS
-
-        if os_regex.search(volume_data.title):
-            return SpecialVersion.ONE_SHOT
-
-        if hc_regex.search(volume_data.title):
-            return SpecialVersion.HARD_COVER
-
-        issue_title = (issues[0].title or '').lower().replace(' ', '')
-
-        if issue_title == 'omnibus':
-            return SpecialVersion.OMNIBUS
-
-        if issue_title in ('hc', 'hard-cover', 'hardcover'):
-            return SpecialVersion.HARD_COVER
-
-        if issue_title in ('os', 'one-shot', 'oneshot'):
-            return SpecialVersion.ONE_SHOT
-
-    if 'annual' in volume_data.title.lower():
-        # Volume is annual
+    if len(issues) != 1 or annual_regex.search(volume_data.title):
         return SpecialVersion.NORMAL
 
-    if volume_data.description:
-        # Look for Special Version in first sentence of description. Only first
-        # sentence as to avoid false hits, like referring to another volume that
-        # is a Special Version in the description (e.g. "Included in the TPB")
-        first_sentence = split_regex.split(volume_data.description)[0]
-        first_sentence = remove_link_regex.sub('', first_sentence)
+    issue_label = ''.join((issues[0].title or '').lower().replace('-', '').split())
+    if issue_label in issue_format_labels:
+        return issue_format_labels[issue_label]
 
-        if one_issue and omnibus_regex.search(first_sentence):
-            return SpecialVersion.OMNIBUS
+    description = unescape(html_tag_regex.sub(' ', volume_data.description or '')).strip()
+    for version, title_label, _ in format_patterns:
+        if title_label.search(volume_data.title):
+            return version
+    # A description must lead with the format, not refer to another edition later.
+    for version, _, description_label in format_patterns:
+        if description_label.match(description):
+            return version
 
-        if one_issue and os_regex.search(first_sentence):
-            return SpecialVersion.ONE_SHOT
-
-        if one_issue and hc_regex.search(first_sentence):
-            return SpecialVersion.HARD_COVER
-
-        if annual_regex.search(first_sentence):
-            return SpecialVersion.NORMAL
-
-    if one_issue and issues[0].date:
-        thirty_plus_days_ago = (
-            datetime.now() - datetime.strptime(issues[0].date, "%Y-%m-%d")
-            > THIRTY_DAYS
-        )
-
-        # The volume only has one issue. If the issue was released in the last
-        # month, then we'll assume it's just a new volume that has only released
-        # one issue up to this point. If the issue was released more than a
-        # month ago, then we'll assume it's a TPB.
-        if thirty_plus_days_ago:
-            return SpecialVersion.TPB
-
+    # The number or age of issues is not evidence of a collection.
     return SpecialVersion.NORMAL
+
+
+def _refresh_special_versions(detected: Mapping[int, SpecialVersion]) -> None:
+    # Keep the matching mode for collected volumes with existing file links.
+    # Reclassifying them on a refresh could cause the subsequent scan to unlink files.
+    get_db().executemany("""
+        UPDATE volumes
+        SET special_version = ?
+        WHERE id = ? AND special_version_locked = 0
+          AND (special_version IS NULL OR (
+              NOT EXISTS (
+                  SELECT 1 FROM issues i JOIN issues_files f ON f.issue_id = i.id
+                  WHERE i.volume_id = volumes.id
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM volume_files f WHERE f.volume_id = volumes.id
+              )
+          ));
+        """, ((version.value, volume_id) for volume_id, version in detected.items()))
 
 
 def refresh_and_scan(
@@ -1402,7 +1428,7 @@ def refresh_and_scan(
     update_websocket: bool = False,
     allow_skipping: bool = True,
     *, volume_ids: Union[Tuple[int, ...], None] = None
-) -> None:
+) -> Union[Dict[str, Any], None]:
     """Refresh and scan one or more volumes, which means to pull metadata from
     the online database and to scan for files.
 
@@ -1615,28 +1641,16 @@ def refresh_and_scan(
                 commit()
 
     # Refresh Special Version
-    updated_special_versions = tuple(
-        {
-            "special_version": determine_special_version(
-                cv_to_id_fetch[vd["comicvine_id"]][0]
-            ),
-            "id": cv_to_id_fetch[vd["comicvine_id"]][0]
-        }
-        for vd in volume_datas
-    )
-    cursor.executemany("""
-        UPDATE volumes
-        SET special_version = :special_version
-        WHERE id = :id AND special_version_locked = 0;
-        """,
-        updated_special_versions
-    )
+    refreshed_volume_ids = (cv_to_id_fetch[vd["comicvine_id"]][0] for vd in volume_datas)
+    _refresh_special_versions({v: determine_special_version(v) for v in refreshed_volume_ids})
 
     commit()
 
     # Scan for files
     if volume_id:
-        scan_files(volume_id, update_websocket=update_websocket)
+        summary = scan_files(volume_id, update_websocket=update_websocket)
+        if update_websocket:
+            return {'metadata_updated': bool(volume_datas), **summary}
 
     else:
         v_ids = [
@@ -1680,12 +1694,14 @@ def delete_issue_file(file_id: int) -> None:
     volume_id = FilesDB.volume_of_file(file_data["filepath"])
     unmonitor_deleted_issues = Settings().sv.unmonitor_deleted_issues and volume_id
 
+    try:
+        unlink(file_data['filepath'])
+    except FileNotFoundError:
+        pass
+
     if volume_id:
         vf = Library.get_volume(volume_id).vd.folder
-        delete_file_folder(file_data["filepath"])
         delete_empty_parent_folders(dirname(file_data["filepath"]), vf)
-    else:
-        delete_file_folder(file_data["filepath"])
 
     cursor = get_db()
     not_downloaded_issues: List[int] = first_of_subarrays(cursor.execute("""

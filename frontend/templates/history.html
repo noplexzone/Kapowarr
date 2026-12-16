@@ -11,14 +11,14 @@
 {% block pre_build_rows %}
 <tr class="history-entry">
 	<td>
-		<a target="_blank" rel="noopener noreferrer"></a>
+		<a class="history-item"></a>
+		<details class="history-details">
+			<summary>Details</summary>
+			<dl></dl>
+		</details>
 	</td>
-    <td>
-        <a></a>
-    </td>
-    <td></td>
 	<td></td>
-	<td></td>
+	<td><time></time></td>
 </tr>
 {% endblock %}
 
@@ -27,32 +27,41 @@
 	<section class="tool-bar-container" aria-label="Tool bar">
 		<div class="tool-bar">
 			{{ icon_button("refresh-button", "Refresh the list", "refresh.svg", "Refresh") }}
-			{{ icon_button("clear-button", "Clear History", "delete.svg", "Clear History") }}
-			<select id="history-outcome" aria-label="Filter by outcome" disabled>
+		</div>
+	</section>
+	<div class="main-window history-page">
+		<h1>Download History</h1>
+		<form id="history-filters">
+			<label>Search<input name="search" type="search" maxlength="300" placeholder="Series, issue, or release"></label>
+			<label>Source<input name="source" type="search" maxlength="100"></label>
+			<label>Outcome<select name="outcome" id="history-outcome">
 				<option value="">All outcomes</option>
 				<option value="success">Success</option>
 				<option value="failed">Failed</option>
 				<option value="unknown">Unknown</option>
-			</select>
-		</div>
-	</section>
-	<div class="main-window">
+			</select></label>
+			<label>From (UTC)<input name="start" type="date"></label>
+			<label>Through (UTC)<input name="end" type="date"></label>
+			<button type="submit" class="theme-control">Apply filters</button>
+			<button type="button" id="reset-history-filters" class="theme-control">Reset</button>
+		</form>
 		{{ page_turner() }}
 		<p id="history-status" role="status">Loading history…</p>
 		<div class="table-container">
 			<table>
 				<thead>
 					<tr>
-						<th>Link</th>
-                        <th>File</th>
-                        <th>Source</th>
-						<th>Downloaded At</th>
-						<th>State</th>
+						<th scope="col">Series / issue</th>
+						<th scope="col">Outcome</th>
+						<th scope="col" aria-sort="descending">When (UTC)</th>
 					</tr>
 				</thead>
 				<tbody id="history"></tbody>
 			</table>
 		</div>
+		<details class="history-management"><summary>Manage history</summary>
+			<button id="clear-button" class="theme-control" type="button">Clear all history</button>
+		</details>
 	</div>
 </main>
 {% endblock main %}

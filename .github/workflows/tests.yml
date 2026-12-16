@@ -4,21 +4,27 @@ on:
   push:
     branches:
       - development
+      - public-preview-work
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.8", "3.9", "3.10", "3.11", "3.12"]
-        
+        python-version: ["3.12", "3.13"]
+
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
         name: Set up checkout
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v4
+      - uses: actions/setup-python@v5
         name: Set up Python ${{ matrix.python-version }}
         with:
           python-version: ${{ matrix.python-version }}
@@ -28,6 +34,29 @@ jobs:
         name: Install dependencies
 
       - run: |
-          mkdir db
+          mkdir -p db
+          python -m compileall -q backend frontend Kapowarr.py
+          for script in frontend/static/js/*.js; do node --check "$script" || exit 1; done
           python -m unittest discover -s ./tests -p '*.py'
         name: Run Tests
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build from checkout
+        run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t kapowarr:ci .
+      - name: Check fresh startup
+        shell: bash
+        run: |
+          trap 'docker rm -f kapowarr-ci >/dev/null 2>&1 || true' EXIT
+          docker run -d --name kapowarr-ci -e KAPOWARR_PAUSE_QUEUE=1 -p 127.0.0.1:5656:5656 kapowarr:ci
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:5656/api/public \
+              | python3 -c 'import json, sys; data = json.load(sys.stdin); sys.exit(0 if data["error"] is None and data["result"]["authentication_method"] == 0 else 1)' 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'Kapowarr did not return the expected fresh-start API response' >&2
+          exit 1

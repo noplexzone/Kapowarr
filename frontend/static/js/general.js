@@ -24,10 +24,10 @@ function hide(to_hide, to_show=null) {
 async function fetchAPI(endpoint, api_key, params={}, json_return=true) {
 	let formatted_params = '';
 	if (Object.keys(params).length) {
-		formatted_params = '&' + Object.entries(params).map(p => p.join('=')).join('&');
+		formatted_params = '?' + Object.entries(params).map(p => p.join('=')).join('&');
 	};
 
-	return fetch(`${url_base}/api${endpoint}?api_key=${api_key}${formatted_params}`)
+	return fetch(`${url_base}/api${endpoint}${formatted_params}`, {headers: {'X-Api-Key': api_key}})
 	.then(response => {
 		if (!response.ok) return Promise.reject(response);
 		if (json_return)
@@ -48,16 +48,16 @@ async function fetchAPI(endpoint, api_key, params={}, json_return=true) {
 async function sendAPI(method, endpoint, api_key, params={}, body={}) {
 	let formatted_params = '';
 	if (Object.keys(params).length) {
-		formatted_params = '&' + Object.entries(params).map(p => p.join('=')).join('&');
+		formatted_params = '?' + Object.entries(params).map(p => p.join('=')).join('&');
 	};
 
-	headers = {}
+	const headers = {'X-Api-Key': api_key};
 	if (!(body instanceof FormData)) {
 		headers["Content-Type"] = "application/json"
 		body = JSON.stringify(body)
 	}
 
-	return fetch(`${url_base}/api${endpoint}?api_key=${api_key}${formatted_params}`, {
+	return fetch(`${url_base}/api${endpoint}${formatted_params}`, {
 		'method': method,
 		'headers': headers,
 		'body': body
@@ -161,15 +161,6 @@ function buildTaskString(task) {
 	return task_string;
 };
 
-function setTaskMessage(message) {
-	const table = document.querySelector('#task-queue');
-	table.innerHTML = '';
-	if (message !== '') {
-		const entry = document.createElement('p');
-		entry.innerText = message;
-		table.appendChild(entry);
-	};
-};
 
 function spinButton(task_string) {
 	const button_info = task_to_button[task_string];
@@ -194,7 +185,8 @@ function unspinButton(task_string) {
 };
 
 function fillTaskQueue(api_key) {
-	fetch(`${url_base}/api/system/tasks?api_key=${api_key}`, {
+	fetch(`${url_base}/api/system/tasks`, {
+		'headers': {'X-Api-Key': api_key},
 		'priority': 'low'
 	})
 	.then(response => {
@@ -202,7 +194,7 @@ function fillTaskQueue(api_key) {
 		return response.json();
 	})
 	.then(json => {
-		setTaskMessage(json.result[0].message);
+
 		json.result.forEach(task => {
 			const task_string = buildTaskString(task);
 			if (task_string in task_to_button)
@@ -225,7 +217,6 @@ function handleTaskAdded(data) {
 };
 
 function handleTaskRemoved(data) {
-	setTaskMessage('');
 
 	const task_string = buildTaskString(data);
 	if (task_string in task_to_button)
@@ -254,6 +245,29 @@ function initStatusBadge(api_key) {
 	.catch(e => console.log(e));
 };
 
+function updateActivityBadge(count) {
+	const badge = document.querySelector('#activity-queue-badge');
+	if (!badge) return;
+	badge.hidden = count === 0;
+	badge.textContent = count;
+	badge.setAttribute('aria-label', `${count} queue ${count === 1 ? 'entry' : 'entries'}`);
+}
+
+function initActivityBadge(apiKey) {
+	if (!document.querySelector('#activity-queue-badge') || document.querySelector('#queue-refresh')) return;
+	let revision = 0;
+	const refresh = async () => {
+		const current = ++revision;
+		try {
+			const {result} = await fetchAPI('/activity/queue/count', apiKey);
+			if (current === revision) updateActivityBadge(result);
+		} catch { /* Keep the last known count. */ }
+	};
+	refresh();
+	for (const event of ['connect', 'queue_added', 'queue_ended']) socket?.on(event, refresh);
+	setInterval(() => { if (!document.hidden) refresh(); }, 30000);
+}
+
 function connectToWebSocket(api_key) {
 	const socket = io({
 		path: `${url_base}/api/socket.io`,
@@ -267,8 +281,9 @@ function connectToWebSocket(api_key) {
 	socket.on('disconnect', () => console.log('Disconnected from WebSocket'));
 
 	socket.on('task_added', handleTaskAdded);
-	socket.on('task_ended', handleTaskRemoved);
-	socket.on('task_status', data => setTaskMessage(data.message));
+	socket.on('task_ended', data => {
+		handleTaskRemoved(data);
+	});
 	socket.on('status_count', handleStatusCount);
 	socket.connect();
 	return socket;
@@ -317,7 +332,7 @@ const default_values = {
 	'lib_sorting': 'title',
 	'lib_view': 'posters',
 	'lib_filter': '',
-	'theme': 'light',
+	'theme': document.documentElement.dataset.theme,
 	'translated_filter': 'all',
 	'api_key': null,
 	'last_login': 0,
@@ -367,29 +382,6 @@ function setLocalStorage(keys_values) {
 	return;
 };
 
-function setupTheme() {
-	const theme = getLocalStorage('theme')['theme']
-	let className = ''
-	if (theme === 'dark') {
-		className = 'dark-mode'
-	}
-
-	const root = document.querySelector(":root")
-	root.classList.remove(...root.classList.values())
-	if (className)
-		document.querySelector(":root").classList.add(className)
-
-	const expires = new Date()
-	if (className === "")
-		// Expire it, which removes it
-		expires.setTime(expires.getTime() - 86400 * 1000)
-	else
-		expires.setTime(expires.getTime() + 86400 * 1000)
-
-	document.cookie = `theme=${className}; expires=${expires.toUTCString()}; path=/;`
-	return
-}
-
 // code run on load
 
 const url_base = document.querySelector('#url_base').dataset.value;
@@ -397,7 +389,6 @@ const volume_id = parseInt(document.querySelector('main[data-volume-id]')?.datas
 mapButtons(volume_id);
 
 setupLocalStorage();
-setupTheme();
 
 let socket;
 const pageApiKey = usingApiKey()
@@ -406,6 +397,7 @@ const pageApiKey = usingApiKey()
 	setTimeout(() => fillTaskQueue(api_key), 200);
 	if (typeof io === 'function') socket = connectToWebSocket(api_key);
 	initStatusBadge(api_key);
+	initActivityBadge(api_key);
 	return api_key;
 });
 

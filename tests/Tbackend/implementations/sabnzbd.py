@@ -24,7 +24,7 @@ UUID_JOB = '12345678-abcd-4123-8123-123456789abc'
 
 
 @contextmanager
-def sab_fixture(responses, *, completed_folder=None):
+def sab_fixture(responses, *, completed_folder=None, archive_completed=None):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -43,6 +43,9 @@ def sab_fixture(responses, *, completed_folder=None):
             if (completed_folder is not None and self.command == 'GET'
                     and params.get('mode') == ['get_config'] and params.get('section') == ['categories']):
                 status, data = 200, {'config': {'categories': [{'name': 'comics', 'dir': completed_folder()}]}}
+            elif (archive_completed is not None and self.command == 'POST'
+                  and params.get('mode') == ['history'] and params.get('name') == ['delete']):
+                status, data = archive_completed(params)
             else:
                 status, data = next(responses, (500, {}))
             self.send_response(status)

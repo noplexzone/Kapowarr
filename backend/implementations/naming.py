@@ -6,10 +6,12 @@ The (re)naming of folders and media files
 
 from __future__ import annotations
 
-from os.path import abspath, basename, isdir, isfile, join, splitext
+from os.path import abspath, basename, dirname, isdir, isfile, join, lexists, realpath, splitext
+from pathlib import Path
 from re import compile
 from string import Formatter
 from typing import Dict, List, Tuple, Type, Union
+from unicodedata import normalize
 
 from backend.base.custom_exceptions import InvalidKeyValue, IssueNotFound
 from backend.base.definitions import (SV_TO_FULL_TERM, SV_TO_SHORT_TERM,
@@ -33,6 +35,7 @@ from backend.implementations.file_processing import mass_process_files
 from backend.implementations.matching import file_importing_filter, match_title
 from backend.implementations.root_folders import RootFolders
 from backend.implementations.volumes import Issue, Volume
+from backend.internals.db import get_db
 from backend.internals.db_models import FilesDB
 from backend.internals.server import TaskStatusEvent, WebSocket
 from backend.internals.settings import Settings, System
@@ -259,10 +262,56 @@ def generate_volume_folder_path(
     return clean_filepath(abspath(join(root_folder, vf)))
 
 
+def choose_volume_folder(root_folder: str, volume: VolumeData,
+                         custom_folder: Union[str, None] = None, *,
+                         allow_existing_custom: bool = False) -> str:
+    """Allocate a folder without adopting an existing automatic destination."""
+    def key(path: str) -> Path:
+        return Path(normalize('NFC', realpath(path)).casefold())
+
+    base = generate_volume_folder_path(root_folder, volume, custom_folder)
+    root = Path(realpath(root_folder))
+    current = realpath(volume.folder) if volume.folder else None
+    occupied = {key(folder) for folder, in get_db().execute(
+        'SELECT folder FROM volumes WHERE id != ? AND folder IS NOT NULL;', (volume.id,)
+    ) if folder}
+
+    def safe(path: str) -> bool:
+        physical = Path(realpath(path))
+        candidate = key(path)
+        return (physical != root and physical.is_relative_to(root)
+                and not any(candidate.is_relative_to(other) or other.is_relative_to(candidate)
+                            for other in occupied)
+                and (str(physical) == current
+                     or not lexists(path)
+                     or (custom_folder is not None and allow_existing_custom and isdir(path))))
+
+    physical_base = Path(realpath(base))
+    if physical_base != root and physical_base.is_relative_to(root) and safe(base):
+        return base
+    # Explicit paths are never silently rewritten. Existing, unclaimed directories
+    # can still be adopted by explicit library imports.
+    if custom_folder is not None or not Path(realpath(dirname(base))).is_relative_to(root) or base == str(root):
+        raise InvalidKeyValue('volume_folder', base)
+
+    name = basename(base)
+    year = f' ({volume.year})' if volume.year else ''
+    stem, ending = (name[:-len(year)], year) if year and name.endswith(year) else (name, '')
+    number = f' V{volume.volume_number}' if volume.volume_number else ''
+    catalog = f' [CV {volume.comicvine_id}]'
+    for suffix in dict.fromkeys((number, number + catalog)):
+        if suffix:
+            candidate = join(dirname(base), stem + suffix + ending)
+            if safe(candidate):
+                return candidate
+    raise InvalidKeyValue('volume_folder', base)
+
+
 def _determine_format(
     volume_data: VolumeData,
     calculated_issue_number: Union[float, Tuple[float, float], None],
-    is_volume_cover: bool = False
+    is_volume_cover: bool = False,
+    issue: Union[IssueData, None] = None
 ) -> Tuple[str, BaseNamingKeys]:
     """Determine which naming format should be used and prepare the formatting
     key values for it.
@@ -308,19 +357,19 @@ def _determine_format(
 
     elif volume_data.special_version == SpecialVersion.VOLUME_AS_ISSUE:
         # Iron-Man Volume 1 - 3
-        issue = Issue.from_volume_and_calc_number(
+        issue = issue or Issue.from_volume_and_calc_number(
             volume_data.id, force_range(calculated_issue_number)[0]
-        )
-        formatting_data = get_issue_naming_keys(volume_data, issue.get_data())
+        ).get_data()
+        formatting_data = get_issue_naming_keys(volume_data, issue)
         format = sv.file_naming_vai
 
     else:
         # Iron-Man Volume 1 Issue 2 - 3
-        issue = Issue.from_volume_and_calc_number(
+        issue = issue or Issue.from_volume_and_calc_number(
             volume_data.id,
             force_range(calculated_issue_number)[0]
-        )
-        formatting_data = get_issue_naming_keys(volume_data, issue.get_data())
+        ).get_data()
+        formatting_data = get_issue_naming_keys(volume_data, issue)
 
         if formatting_data.issue_title is None:
             format = sv.file_naming_empty
@@ -333,7 +382,8 @@ def _determine_format(
 def generate_issue_name(
     volume_data: VolumeData,
     calculated_issue_number: Union[float, Tuple[float, float], None],
-    is_volume_cover: bool = False
+    is_volume_cover: bool = False,
+    *, issue: Union[IssueData, None] = None
 ) -> str:
     """Generate an issue filename based on the format string for the issue type.
 
@@ -355,7 +405,7 @@ def generate_issue_name(
     sv = Settings().sv
 
     naming_format, formatting_data = _determine_format(
-        volume_data, calculated_issue_number, is_volume_cover
+        volume_data, calculated_issue_number, is_volume_cover, issue
     )
 
     if (
@@ -405,6 +455,20 @@ def generate_issue_name(
             resulting_name = titleless_name
 
     return resulting_name
+
+
+def issue_import_stem(volume: VolumeData, issue: IssueData, original_stem: str, rename: bool) -> str:
+    """Disambiguate an occupied basename only for a known same-number sibling."""
+    stem = (generate_issue_name(volume, issue.calculated_issue_number, issue=issue)
+            if rename else original_stem)
+    siblings = get_db().execute('''SELECT f.filepath FROM issues i
+        JOIN issues_files b ON b.issue_id=i.id JOIN files f ON f.id=b.file_id
+        WHERE i.volume_id=? AND i.calculated_issue_number=? AND i.id!=?''',
+        (volume.id, issue.calculated_issue_number, issue.id))
+    if any(Path(row[0]).parent == Path(volume.folder)
+           and Path(row[0]).stem.casefold() == stem.casefold() for row in siblings):
+        return f'{stem} [CV {issue.comicvine_id}]'
+    return stem
 
 
 def generate_image_name(filename: str) -> str:
@@ -699,7 +763,8 @@ def same_name_indexing(
 def preview_mass_rename(
     volume_id: int,
     issue_id: Union[int, None] = None,
-    filepath_filter: Union[List[str], None] = None
+    filepath_filter: Union[List[str], None] = None,
+    *, keep_volume_folder: bool = False
 ) -> Tuple[Dict[str, str], Union[str, None]]:
     """Determine what the new filenames would be, if they aren't already
     following the format.
@@ -730,11 +795,10 @@ def preview_mass_rename(
         # Rename for volume
         files = volume.get_all_files()
 
-        if not volume_data.custom_folder:
+        if not volume_data.custom_folder and not keep_volume_folder:
             root_folder = RootFolders()[volume_data.root_folder]
-            volume_folder = generate_volume_folder_path(
-                root_folder, volume_data
-            )
+            if generate_volume_folder_path(root_folder, volume_data) != volume_folder:
+                volume_folder = choose_volume_folder(root_folder, volume_data)
 
     else:
         # Rename for issue
@@ -849,6 +913,9 @@ def mass_rename(
         List[str]: The new filenames of all files, even files that haven't been
             renamed.
     """
+    if not issue_id:
+        # Reserve the SQLite writer before resolving a possible folder move.
+        get_db().execute('UPDATE volumes SET folder = folder WHERE id = ?;', (volume_id,))
     all_namings, new_volume_folder = preview_mass_rename(
         volume_id, issue_id,
         filepath_filter

@@ -93,6 +93,7 @@ class PublicSettingsValues:
     db_backup_folder: str = folder_path(*Constants.DB_FOLDER)
 
     rename_downloaded_files: bool = True
+    write_comic_info: bool = False
     replace_illegal_characters: bool = True
     volume_folder_naming: str = join(
         '{series_name}', 'Volume {volume_number} ({year})'
@@ -116,6 +117,7 @@ class PublicSettingsValues:
 
     convert: bool = False
     extract_issue_ranges: bool = False
+    discard_cover_only_downloads: bool = False
     format_preference: CommaList = field(default_factory=lambda: CommaList(''))
 
     download_folder: str = folder_path('temp_downloads')
@@ -296,7 +298,7 @@ class Settings(metaclass=Singleton):
 
         self.clear_cache()
 
-        LOGGER.info(f'Settings changed: {formatted_data}')
+        LOGGER.info('Settings changed: %s', ', '.join(sorted(formatted_data)))
 
         return
 
@@ -344,7 +346,7 @@ class Settings(metaclass=Singleton):
         self.update({"api_key": api_key}, from_public=False)
         self.clear_cache()
 
-        LOGGER.info(f'Setting api key regenerated: {api_key}')
+        LOGGER.info('API key regenerated')
         return
 
     def backup_hosting_settings(self) -> None:

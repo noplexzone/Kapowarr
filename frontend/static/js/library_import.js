@@ -304,6 +304,11 @@ function importLibrary(api_key, rename=false) {
 
 usingApiKey()
 .then(api_key => {
+	const folder = new URLSearchParams(location.hash.slice(1)).get('folder');
+	if (folder) {
+		document.querySelector('#target-input').value = 'false';
+		document.querySelector('#folder-filter-input').value = folder;
+	}
 	liEls.buttons.run.onclick = e => loadProposal(api_key);
 	liEls.buttons.import.onclick = e => importLibrary(api_key, false);
 	liEls.buttons.importRename.onclick = e => importLibrary(api_key, true);

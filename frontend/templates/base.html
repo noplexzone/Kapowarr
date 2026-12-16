@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" class="{{theme}}">
+<html lang="en" data-theme="{{ theme }}"{% if theme != 'light' %} class="dark-mode"{% endif %}>
 <head>
 	<!-- Standard headers -->
 	<meta charset="UTF-8">
@@ -19,11 +19,16 @@
 	<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
 
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/general.css') }}">
+	<script src="{{ url_for('static', filename='js/theme.js') }}" defer></script>
 	{% block css %}
 	{% endblock css %}
 	<script src="https://cdn.socket.io/4.7.5/socket.io.min.js" integrity="sha384-2huaZvOR9iDzHqslqwpR87isEmrfxqyWOF7hr7BY6KG0+hVKLoEXMPUJw3ynWuhO" crossorigin="anonymous"></script>
 	<script src="{{ url_for('static', filename='js/auth.js') }}"></script>
 	<script src="{{ url_for('static', filename='js/general.js') }}" defer></script>
+	<script src="{{ url_for('static', filename='js/task_activity.js') }}" defer></script>
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/task_activity.css') }}">
+	<script src="{{ url_for('static', filename='js/metadata_progress.js') }}" defer></script>
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/metadata_progress.css') }}">
 	{% block js %}
 	{% endblock js %}
 
@@ -59,7 +64,21 @@
 		</div>
 		{% block right_side_header %}
 		{% endblock %}
+		<button id="task-activity-open" type="button" aria-haspopup="dialog" aria-controls="task-activity" hidden>Activity <span id="task-activity-count" hidden></span></button>
 	</header>
+	<dialog id="task-activity" aria-labelledby="task-activity-title">
+		<div class="task-activity-heading">
+			<h2 id="task-activity-title">Activity</h2>
+			<form method="dialog"><button autofocus aria-label="Close Activity">Close</button></form>
+		</div>
+		<div class="task-activity-controls" role="group" aria-label="Task views">
+			<button id="task-activity-active" type="button" aria-pressed="true">Active tasks</button>
+			<button id="task-activity-history" type="button" aria-pressed="false">Recent task runs</button>
+		</div>
+		<p id="task-activity-status" role="status"></p>
+		<ul id="task-activity-list" aria-label="Tasks"></ul>
+		<a href="{{url_base}}/system/tasks">View System Tasks</a>
+	</dialog>
 
 	<div class="nav-main">
 		<div id="nav-bar">
@@ -78,11 +97,22 @@
 						href="{{url_base}}/add"
 						class="{% if request.path == '/add' %}current-nav{% endif %}"
 					>Add Volume</a>
+					<a href="{{url_base}}/discover"
+						{% if request.path == '/discover' %}class="current-nav" aria-current="page"{% endif %}
+					>Discover</a>
 					<a
 						href="{{url_base}}/library-import"
 						class="{% if request.path == '/library-import' %}current-nav{% endif %}"
-					>Library Import</a>
+					>Import</a>
+					<a href="{{url_base}}/library-health"
+						{% if request.path == '/library-health' %}class="current-nav" aria-current="page"{% endif %}
+						>Health</a>
 				</div>
+				<a href="{{url_base}}/calendar"
+					{% if request.path == '/calendar' %}class="current-nav" aria-current="page"{% endif %}>
+					<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4m8-4v4"/></svg>
+					Calendar
+				</a>
 				<a href="{{url_base}}/wanted/missing"
 					{% if request.path == '/wanted/missing' %}class="current-nav" aria-current="page"{% endif %}>
 					<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>
@@ -93,6 +123,7 @@
 						<path fill="currentColor" d="M464 256A208 208 0 1 1 48 256a208 208 0 1 1 416 0zM0 256a256 256 0 1 0 512 0A256 256 0 1 0 0 256zM232 120V256c0 8 4 15.5 10.7 20l96 64c11 7.4 25.9 4.4 33.3-6.7s4.4-25.9-6.7-33.3L280 243.2V120c0-13.3-10.7-24-24-24s-24 10.7-24 24z"></path>
 					</svg>
 					Activity
+					<span id="activity-queue-badge" hidden></span>
 				</a>
 				<div class="sub-nav">
 					<a
@@ -123,6 +154,9 @@
 						href="{{url_base}}/settings/indexers"
 						class="{% if request.path == '/settings/indexers' %}current-nav{% endif %}"
 					>Indexers</a>
+					<a href="{{url_base}}/settings/qualityprofiles"
+						class="{% if request.path == '/settings/qualityprofiles' %}current-nav{% endif %}"
+					>Profiles</a>
 					<a
 						href="{{url_base}}/settings/download"
 						class="{% if request.path == '/settings/download' %}current-nav{% endif %}"
@@ -162,7 +196,7 @@
 					>Backups</a>
 				</div>
 			</nav>
-			<div id="task-queue"></div>
+
 		</div>
 		{% block main %}
 		{% endblock %}

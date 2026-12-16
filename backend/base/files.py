@@ -8,11 +8,12 @@ import ctypes
 from collections import deque
 from ctypes import wintypes
 from datetime import datetime
-from os import chmod, listdir, makedirs, remove, scandir, utime
+from os import chmod, link, listdir, makedirs, remove, scandir, utime
 from os.path import (abspath, basename, commonpath, dirname, isdir,
                      isfile, join, relpath, samefile, sep, splitext)
 from re import compile
 from shutil import chown, copy2, copytree, move, rmtree
+from tempfile import NamedTemporaryFile
 from typing import Dict, Iterable, List, Sequence, Union
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -832,6 +833,20 @@ def rename_file(
     move(before, after, copy_function=copy)
 
     return
+
+
+def move_download_no_replace(source: str, target: str) -> None:
+    """Publish a download without replacing an existing library path."""
+    create_folder(dirname(target))
+    if isdir(source):
+        copy_directory(source, target)  # copytree claims the destination with mkdir.
+        rmtree(source)
+    else:
+        # Stage on the destination filesystem, allowing cross-mount imports.
+        with NamedTemporaryFile(dir=dirname(target), prefix='.kapowarr-move-') as temp:
+            copy(source, temp.name)
+            link(temp.name, target)
+        remove(source)
 
 
 def copy_directory(source: str, target: str) -> None:

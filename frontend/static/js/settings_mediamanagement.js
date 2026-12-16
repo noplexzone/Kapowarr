@@ -1,5 +1,6 @@
 const inputs = {
 	'renaming_input': document.querySelector('#renaming-input'),
+	'comic_info_input': document.querySelector('#comic-info-input'),
 	'replace_illegal_characters': document.querySelector('#replace-chars-input'),
 	'volume_folder_naming_input': document.querySelector('#volume-folder-naming-input'),
 	'file_naming_input': document.querySelector('#file-naming-input'),
@@ -16,7 +17,8 @@ const inputs = {
 	'chmod_folder': document.querySelector('#chmod-folder-input'),
 	'chown_group': document.querySelector('#chown-group-input'),
 	'convert_input': document.querySelector('#convert-input'),
-	'extract_input': document.querySelector('#extract-input')
+	'extract_input': document.querySelector('#extract-input'),
+	'discard_cover_only': document.querySelector('#discard-cover-only')
 };
 
 //
@@ -26,6 +28,7 @@ function fillSettings(api_key) {
 	fetchAPI('/settings', api_key)
 	.then(json => {
 		inputs.renaming_input.checked = json.result.rename_downloaded_files;
+		inputs.comic_info_input.checked = json.result.write_comic_info;
 		inputs.replace_illegal_characters.checked = json.result.replace_illegal_characters;
 		inputs.volume_folder_naming_input.value = json.result.volume_folder_naming;
 		inputs.file_naming_input.value = json.result.file_naming;
@@ -43,6 +46,7 @@ function fillSettings(api_key) {
 		inputs.chown_group.value = json.result.chown_group;
 		inputs.convert_input.checked = json.result.convert;
 		inputs.extract_input.checked = json.result.extract_issue_ranges;
+		inputs.discard_cover_only.checked = json.result.discard_cover_only_downloads;
 
 		fillConvert(api_key, json.result.format_preference);
 	});
@@ -59,6 +63,7 @@ function saveSettings(api_key) {
 	inputs.chown_group.classList.remove('error-input');
 	const data = {
 		'rename_downloaded_files': inputs.renaming_input.checked,
+		'write_comic_info': inputs.comic_info_input.checked,
 		'replace_illegal_characters': inputs.replace_illegal_characters.checked,
 		'volume_folder_naming': inputs.volume_folder_naming_input.value,
 		'file_naming': inputs.file_naming_input.value,
@@ -76,6 +81,7 @@ function saveSettings(api_key) {
 		'chown_group': inputs.chown_group.value,
 		'convert': inputs.convert_input.checked,
 		'extract_issue_ranges': inputs.extract_input.checked,
+		'discard_cover_only_downloads': inputs.discard_cover_only.checked,
 		'format_preference': convert_preference,
 	};
 	sendAPI('PUT', '/settings', api_key, {}, data)

@@ -16,14 +16,31 @@ const BlockEls = {
 const reasonMap = {
 	link_broken: "Link broken",
 	no_working_links: "No supported or working links",
-	added_by_user: "Added by user"
+	added_by_user: "Added by user",
+	corrupt_archive: "Corrupt comic archive",
+	download_failed: "Download failed in SABnzbd"
 }
 
 var offset = 0;
+let search = '', listRequest = 0;
+const blocklistStatus = document.querySelector('#blocklist-status');
 
-function fillList(api_key) {
-	fetchAPI('/blocklist', api_key, {offset: offset})
+function fillList(api_key, endReached = false) {
+	const request = ++listRequest;
+	const page = offset;
+	blocklistStatus.textContent = 'Loading blocklist…';
+	return fetchAPI('/blocklist', api_key, {offset: page, search: encodeURIComponent(search)})
 	.then(json => {
+		if (!json || request !== listRequest) return;
+		if (!json.result.length && page > 0) {
+			offset--;
+			return fillList(api_key, true);
+		}
+		BlockEls.page_turner.number.textContent = `Page ${page + 1}`;
+		BlockEls.page_turner.previous.disabled = page === 0;
+		BlockEls.page_turner.next.disabled = endReached || json.result.length < 50;
+		blocklistStatus.textContent = json.result.length ? `${json.result.length} entries on this page.`
+			: search ? 'No blocklisted items match your search.' : 'The blocklist is empty.';
 		BlockEls.table.innerHTML = '';
 		json.result.forEach(obj => {
 			const entry = BlockEls.entry.cloneNode(true);
@@ -58,23 +75,30 @@ function fillList(api_key) {
 				+ d.toTimeString().slice(0,5);
 			entry.querySelector('.date-column').innerText = formatted_date;
 
-			entry.querySelector('button').onclick = e => deleteEntry(obj.id, api_key);
+			const unblock = entry.querySelector('button');
+			unblock.setAttribute('aria-label', `Unblock ${link.innerText}`);
+			unblock.onclick = () => deleteEntry(obj.id, api_key);
 
 			BlockEls.table.appendChild(entry);
 		});
+	}).catch(() => {
+		if (request === listRequest) blocklistStatus.textContent = 'Could not load the blocklist. Try Refresh.';
 	});
 };
 
 function deleteEntry(id, api_key) {
 	sendAPI('DELETE', `/blocklist/${id}`, api_key)
-	.then(response => fillList(api_key));
+	.then(response => { if (response) return fillList(api_key); })
+	.catch(() => { blocklistStatus.textContent = 'Could not unblock that entry. Try again.'; });
 };
 
 function clearList(api_key) {
-	sendAPI('DELETE', '/blocklist', api_key)
-	offset = 0;
-	BlockEls.page_turner.number.innerText = 'Page 1';
-	BlockEls.table.innerHTML = '';
+	if (!confirm('Clear every blocklisted entry, including items outside this search?')) return;
+	sendAPI('DELETE', '/blocklist', api_key).then(response => {
+		if (!response) return;
+		offset = 0;
+		return fillList(api_key);
+	}).catch(() => { blocklistStatus.textContent = 'Could not clear the blocklist. Try again.'; });
 };
 
 function reduceOffset(api_key) {
@@ -95,6 +119,12 @@ function increaseOffset(api_key) {
 usingApiKey()
 .then(api_key => {
 	fillList(api_key);
+	document.querySelector('#blocklist-search').onsubmit = event => {
+		event.preventDefault();
+		search = document.querySelector('#blocklist-query').value.trim();
+		offset = 0;
+		fillList(api_key);
+	};
 	BlockEls.buttons.clear.onclick = e => clearList(api_key);
 	BlockEls.buttons.refresh.onclick = e => fillList(api_key);
 	BlockEls.page_turner.previous.onclick = e => reduceOffset(api_key);

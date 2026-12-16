@@ -68,6 +68,7 @@ def _main(
                                       check_min_python_version)
     from backend.base.logging import LOGGER, setup_logging
     from backend.features.download_queue import DownloadHandler
+    from backend.features.queue_recovery import queue_paused
     from backend.features.tasks import TaskHandler
     from backend.implementations.download_client_manager import DownloadClients
     from backend.implementations.download_prepper_manager import \
@@ -141,9 +142,12 @@ def _main(
                 apply_proxy(proxy_url, settings.proxy_ignored_addresses)
 
         download_handler = DownloadHandler()
-        download_handler.load_downloads()
         task_handler = TaskHandler()
-        task_handler.handle_intervals()
+        if queue_paused():
+            LOGGER.warning('Queue recovery mode: download restoration and background tasks are paused')
+        else:
+            download_handler.load_downloads()
+            task_handler.handle_intervals()
 
     restart_type = None
     try:

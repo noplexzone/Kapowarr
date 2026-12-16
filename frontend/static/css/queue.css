@@ -2,16 +2,47 @@ main {
     position: relative;
 }
 
-#empty-window {
-    position: absolute;
-    inset: 0 0 0 0;
-    background-color: var(--background-color);
+#empty-window { padding: 2rem 1rem; text-align: center; }
+#bundle-load-error { flex: none; padding: .75rem 1rem; }
+#queue-remove-help { padding-inline-start: 1.15rem; margin-block: 0 1rem; color: var(--dimmed-text-color); }
+.queue-blocklist-row:not([hidden]) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); align-items: start; }
+.queue-blocklist-row label { font-weight: 600; }
+.queue-blocklist-row select { width: 100%; }
+@media (max-width: 600px) {
+    .queue-blocklist-row:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
 }
+.queue-table { overflow: auto; }
+.tool-bar { align-items: center; }
+.tool-bar button { flex-shrink: 0; width: auto; min-width: 3.5rem; padding-inline: .65rem; white-space: nowrap; gap: .2rem; font-size: .7rem; }
+.tool-bar button:disabled { opacity: .45; cursor: default; }
+.queue-toolbar-divider { width: 0; height: 1.6rem; padding: 0; margin-inline: .5rem; border-left: 1px solid currentColor; opacity: .35; }
 
-main:has(#queue tr) #empty-window,
-main:not(:has(#queue tr)) .tool-bar-container {
+.status-wrap:not([hidden]) { display: inline-flex; vertical-align: middle; }
+.queue-entry[data-tone="active"] .queue-status { color: #a47af5; }
+.queue-entry[data-tone="attention"] .queue-status { color: #d77a19; }
+.status-wrap .import-message {
     display: none;
+    /* The popover's top layer keeps it outside the scrolling table. */
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    border: 0;
+    width: max-content;
+    max-width: min(24rem, calc(100vw - 1rem));
+    max-height: calc(100dvh - 1rem);
+    box-sizing: border-box;
+    overflow: auto;
+    padding: .5rem .75rem;
+    border-radius: .3rem;
+    background: #24242c;
+    color: white;
+    overflow-wrap: anywhere;
 }
+.status-wrap .import-message:popover-open { display: block; }
+.option-column { text-align: right; white-space: nowrap; }
+.option-column .remove-dl { color: var(--text-color); font-size: 1.5rem; line-height: 1; }
+.option-column button[hidden] { display: none; }
+
 
 table {
 	width: 100%;
@@ -27,34 +58,37 @@ th, td {
 .queue-entry > * {
 	border-top: 1px solid var(--border-color);
 }
+.selection-column { width: 2.25rem; text-align: center; }
+.selection-column input { accent-color: var(--accent-color); }
+.queue-entry:has(.select-entry:checked) { background: var(--hover-color); }
 
-.queue-entry:nth-child(1 of .queue-entry:not([data-status="downloading"])) .move-up-dl,
-.queue-entry:nth-last-child(1 of .queue-entry:not([data-status="downloading"])) .move-down-dl,
+.queue-entry:nth-child(1 of [data-reorderable]:not([data-status="downloading"])) .move-up-dl,
+.queue-entry:nth-last-child(1 of [data-reorderable]:not([data-status="downloading"])) .move-down-dl,
 .queue-entry[data-status="downloading"] :where(.move-up-dl, .move-down-dl) {
 	display: none;
 }
 
-.queue-entry:nth-child(1 of .queue-entry:not([data-status="downloading"])) .move-down-dl {
+.queue-entry:nth-child(1 of [data-reorderable]:not([data-status="downloading"])) .move-down-dl {
 	margin-left: calc(20px + .75rem);
 }
 
-.queue-entry:nth-last-child(1 of .queue-entry:not([data-status="downloading"])) .move-up-dl {
+.queue-entry:nth-last-child(1 of [data-reorderable]:not([data-status="downloading"])) .move-up-dl {
 	margin-right: calc(20px + 1.25rem);
 }
 
-.queue-entry[data-status="downloading"] .remove-dl,
-.queue-entry:nth-child(1 of .queue-entry:not([data-status="downloading"])):nth-last-child(1 of .queue-entry:not([data-status="downloading"])) .remove-dl {
-	margin-left: calc(20px + 2.75rem);
-}
-
 .status-column {
-	width: clamp(7.5rem, 11vw, 10rem);
+	width: 4rem;
+}
+.source-column { width: 8rem; }
+
+.queue-blocker:not([hidden]), .client-help:not([hidden]) {
+	display: block;
+	min-width: min(10rem, 25vw);
+	overflow-wrap: anywhere;
 }
 
-.mapping-help:not([hidden]) {
-	display: block;
-	margin-top: .25rem;
-}
+.client-help { margin-top: .25rem; }
+.option-column .import-dl:not([hidden]) { width: auto; height: auto; padding: .25rem .4rem; color: var(--text-color); }
 
 .number-column {
 	width: 6.5rem;

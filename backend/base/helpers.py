@@ -1106,7 +1106,7 @@ class AsyncSession(ClientSession):
 
             if response.status == 403:
                 fs_result = await self.fs.handle_cf_block_async(
-                    self, str(response.url), response.headers
+                    str(response.url), response.headers
                 )
 
                 if fs_result:

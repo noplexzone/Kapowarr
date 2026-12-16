@@ -32,6 +32,12 @@
 		</div>
 	</section>
 	<div class="main-window">
+		<form id="blocklist-search" role="search" aria-label="Search blocklist">
+			<label for="blocklist-query">Search blocklist</label>
+			<input id="blocklist-query" type="search" maxlength="500" placeholder="Series, release, link, or source">
+			<button class="theme-control" type="submit">Search</button>
+		</form>
+		<p id="blocklist-status" role="status"></p>
 		{{ page_turner() }}
 		<div class="table-container icon-text-color">
 			<table>
@@ -40,7 +46,7 @@
 						<th class="link-column">Link</th>
 						<th class="reason-column">Reason</th>
 						<th class="date-column">Added at</th>
-						<th class="option-column">Delete</th>
+						<th class="option-column">Unblock</th>
 					</tr>
 				</thead>
 				<tbody id="blocklist"></tbody>

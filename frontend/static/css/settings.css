@@ -1,3 +1,5 @@
+#sab-import-results { margin-block: .5rem; overflow-wrap: anywhere; }
+
 .settings-container {
 	overflow-x: auto;
 	color: var(--text-color);
@@ -5,7 +7,7 @@
 }
 
 .settings-container a {
-	color: var(--accent-color);
+	color: var(--accent-text-color);
 }
 
 /*  */
@@ -463,6 +465,41 @@
 /*  */
 /* Indexers */
 /*  */
+.indexer-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+	gap: .75rem;
+}
+
+.indexer-card {
+	display: grid;
+	align-content: center;
+	justify-items: start;
+	gap: .45rem;
+	min-width: 0;
+	min-height: 5rem;
+	padding: .75rem 1rem;
+	border: 1px solid var(--border-color);
+	border-radius: 6px;
+	background: var(--foreground-color);
+	color: var(--text-color);
+	text-align: left;
+}
+
+.indexer-card:hover { border-color: var(--accent-color); }
+.indexer-card:focus-visible { outline: 2px solid var(--accent-color); outline-offset: -2px; }
+.indexer-card-name { font-size: 1rem; font-weight: 600; overflow-wrap: anywhere; }
+.indexer-card-meta { color: var(--dimmed-text-color); font-size: .85rem; }
+.indexer-add {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border-style: dashed;
+	background: transparent;
+}
+.indexer-add span { font-size: 1.35rem; line-height: 1; }
+#indexer-list-status { margin-block-start: .75rem; }
+
 #add-indexer-window .window-content,
 #edit-indexer-window .window-content {
 	justify-content: space-around;

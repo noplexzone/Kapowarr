@@ -1,0 +1,25 @@
+#metadata-progress-link[hidden] { display: none; }
+#metadata-progress-link {
+	display: block;
+	padding: .55rem .7rem;
+	border: 1px solid var(--border-color);
+	border-radius: .4rem;
+	color: var(--accent-text-color);
+	overflow-wrap: anywhere;
+}
+.health-metadata-run { margin-block: 1rem; padding: 1rem; }
+.health-metadata-heading { display: flex; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+.health-metadata-heading [role="status"] { color: var(--accent-text-color); }
+#health-metadata-count { margin-block: .8rem .35rem; }
+#health-metadata-bar { display: block; width: 100%; height: .9rem; accent-color: var(--accent-color); }
+.health-metadata-stats {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
+	gap: .6rem;
+	margin-block: .8rem;
+}
+.health-metadata-stats > div { padding: .6rem; border: 1px solid var(--border-color); border-radius: .4rem; }
+.health-metadata-stats dt { color: var(--dimmed-text-color); }
+.health-metadata-stats dd { margin: .2rem 0 0; font-size: 1.1rem; font-weight: bold; }
+#health-metadata-note { margin-bottom: .65rem; }
+#health-metadata-error-list { padding-inline-start: 1.4rem; max-height: 14rem; overflow: auto; overflow-wrap: anywhere; }

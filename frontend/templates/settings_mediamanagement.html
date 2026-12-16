@@ -25,6 +25,12 @@
 						<td><input type="checkbox" id="renaming-input"></td>
 					</tr>
 					<tr>
+						<th><label for="comic-info-input">Tag Metadata on New Comics</label></th>
+						<td><input type="checkbox" id="comic-info-input">
+							<p>Write ComicInfo.xml from the matched Comic Vine issue on CBZ uploads and completed Usenet imports before publication. Existing library files are not changed.</p>
+						</td>
+					</tr>
+					<tr>
 						<th><label for="replace-chars-input">Replace Illegal Characters</label></th>
 						<td>
 							<input type="checkbox" id="replace-chars-input">
@@ -175,6 +181,12 @@
 						<td>
 							<input type="checkbox" id="extract-input">
 							<p>If an archive file has (most often multiple) complete issues inside, then extract the files inside and convert those issue files following the format preference.</p>
+						</td>
+					</tr>
+					<tr>
+						<th><label for="discard-cover-only">Discard Cover-Only Files</label></th>
+						<td><input type="checkbox" id="discard-cover-only">
+							<p>In new extracted issue packs, skip files explicitly named “Cover ONLY” or “Covers ONLY.” Files already in the queue are not removed.</p>
 						</td>
 					</tr>
 				</tbody>

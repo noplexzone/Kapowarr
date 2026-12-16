@@ -466,13 +466,12 @@ class TaskNotFound(KapowarrException):
 
 
 class TaskNotDeletable(KapowarrException):
-    "The task could not be deleted because it's at the front of the queue"
+    "The task could not be deleted because it is running"
 
     def __init__(self, task_id: int) -> None:
         self.task_id = task_id
         LOGGER.warning(
-            "The task could not be deleted because "
-            f"it's at the front of the queue: {task_id}"
+            "The task could not be deleted because it is running: %s", task_id
         )
         return
 

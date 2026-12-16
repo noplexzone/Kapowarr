@@ -1,0 +1,44 @@
+    <dialog class="queue-dialog queue-import-dialog" id="bundle-import-review" aria-labelledby="bundle-import-heading">
+        <header><h2 id="bundle-import-heading">Manual Import</h2></header>
+        <div class="queue-dialog-body">
+            <p id="manual-import-title" class="dialog-intro"></p>
+            <p id="review-cover-hint" hidden>Select a file’s issue match to compare covers.</p>
+            <p id="bundle-import-message" class="queue-feedback" role="status"></p>
+            <ul id="bundle-import-files" class="import-files"></ul>
+        </div>
+        <form method="dialog" class="queue-dialog-footer">
+            <div class="review-batch-controls" id="review-batch-controls" hidden>
+                <label><input type="checkbox" id="review-select-all"> Select all files</label>
+                <select id="review-bulk-edit" aria-label="Bulk edit selected files" aria-describedby="review-bulk-help" disabled>
+                    <option value="">Bulk edit…</option>
+                    <option value="volume">Volume</option>
+                </select>
+                <small id="review-bulk-help"></small>
+            </div>
+            <button autofocus>Close</button>
+            <button type="button" class="queue-primary" id="retry-usenet-import" hidden>Retry Import</button>
+            <button type="button" class="queue-danger" id="review-replace-all" hidden>Import and replace all</button>
+        </form>
+    </dialog>
+    <dialog class="queue-dialog" id="review-match" aria-labelledby="review-match-heading">
+        <header><h2 id="review-match-heading">Match Comic</h2></header>
+        <div class="queue-dialog-body">
+            <p id="review-match-name"></p>
+            <label class="queue-form-row" id="review-volume-filter-label" hidden>Filter volumes <input type="search" id="review-volume-filter" placeholder="Title, year, or volume number" autocomplete="off"></label>
+            <label class="queue-form-row"><span id="review-match-series-label">Series</span> <select id="review-match-series"></select></label>
+            <label class="queue-form-row" id="review-match-issue-label">Issue <select id="review-match-issue" aria-label="Issue"></select></label>
+            <p class="queue-feedback" id="review-match-status" role="status"></p>
+            <div class="review-cover-pair" id="review-covers" hidden>
+                <figure><figcaption id="review-source-cover-label">Staged file cover</figcaption><div id="review-source-cover" aria-live="polite"></div></figure>
+                <figure><figcaption>Catalog issue cover</figcaption><div id="review-catalog-cover" aria-live="polite"></div></figure>
+            </div>
+        </div>
+        <form method="dialog" class="queue-dialog-footer">
+            <button>Cancel</button><button type="button" id="review-match-save" class="queue-primary" disabled>Save Match</button>
+        </form>
+    </dialog>
+    <dialog class="queue-dialog" id="queue-file-confirm" aria-labelledby="queue-file-heading">
+        <header><h2 id="queue-file-heading"></h2></header>
+        <div class="queue-dialog-body"><p id="queue-file-help"></p></div>
+        <form method="dialog" class="queue-dialog-footer"><button value="cancel" autofocus>Cancel</button><button id="queue-file-submit" value="confirm"></button></form>
+    </dialog>

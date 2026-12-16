@@ -533,6 +533,36 @@ async function deleteRemoteMapping(id) {
 }
 
 
+async function checkSabImportFolders(apiKey, button) {
+	const results = document.querySelector('#sab-import-results');
+	const messages = {
+		reachable: 'Completed folder is readable.',
+		unreadable: 'Completed folder is missing or unreadable. Check container mounts, permissions, or Remote Path Mappings.',
+		unverified: 'Could not verify the completed folder. Check the connection, API key, and category in Settings → Download Clients.'
+	};
+
+	button.disabled = true;
+	results.textContent = 'Checking folders…';
+	try {
+		const { result } = await fetchAPI('/system/status/sab-import', apiKey);
+		if (!result.length) {
+			results.textContent = 'No enabled SABnzbd clients.';
+			return;
+		}
+		const list = document.createElement('ul');
+		for (const { title, status } of result) {
+			const item = document.createElement('li');
+			item.textContent = `${title}: ${messages[status] ?? messages.unverified}`;
+			list.appendChild(item);
+		}
+		results.replaceChildren(list);
+	} catch {
+		results.textContent = 'Could not run the SABnzbd folder check. Try again.';
+	} finally {
+		button.disabled = false;
+	}
+}
+
 // code run on load
 
 usingApiKey()
@@ -540,6 +570,11 @@ usingApiKey()
 	fillCredentials(api_key);
 	loadTorrentClients(api_key);
 	fillRemoteMappings(api_key);
+	if (api_key) {
+		const sabCheck = document.querySelector('#sab-import-check');
+		sabCheck.onclick = () => checkSabImportFolders(api_key, sabCheck);
+		sabCheck.disabled = false;
+	}
 	document.querySelector('#delete-torrent-edit').onclick = e => deleteTorrent(api_key);
 	document.querySelector('#test-torrent-edit').onclick = e => testEditTorrent(api_key);
 	document.querySelector('#test-torrent-add').onclick = e => testAddTorrent(api_key);

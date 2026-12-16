@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from os.path import basename, exists, isfile, join, splitext
+from pathlib import Path
 from time import time
 from typing import TYPE_CHECKING, Dict, Optional
 
 from backend.base.definitions import (BlocklistReason,
                                       DownloadState, FileConstants)
 from backend.base.files import (copy_directory, delete_file_folder,
-                                rename_file, set_detected_extension)
+                                move_download_no_replace, set_detected_extension)
 from backend.base.logging import LOGGER
+from backend.base.partial_release import ONLY_IMPORT_REASON, has_partial_members, marked_partial
 from backend.implementations.blocklist import add_to_blocklist
 from backend.implementations.conversion import mass_convert
 from backend.implementations.converters import extract_files_from_folder
@@ -41,7 +43,8 @@ class PostProcessingContext:
         ).connection.commit()
         return
 
-    def add_to_history(self, issue_id: Optional[int] = None, *, failure_message: Optional[str] = None) -> None:
+    def add_to_history(self, issue_id: Optional[int] = None, *, failure_message: Optional[str] = None,
+                       volume_id: Optional[int] = None) -> None:
         "Add the download to history in the database"
         get_db().execute(
             """
@@ -62,11 +65,11 @@ class PostProcessingContext:
                 'web_title': self.download.web_title,
                 'web_sub_title': self.download.web_sub_title,
                 'file_title': self.download.title,
-                'volume_id': self.download.volume_id,
+                'volume_id': self.download.volume_id if volume_id is None else volume_id,
                 'issue_id': self.download.issue_id if issue_id is None else issue_id,
                 'source': self.download.source_name,
                 'downloaded_at': round(time()),
-                'success': self.download.state != DownloadState.FAILED_STATE,
+                'success': failure_message is None and self.download.state != DownloadState.FAILED_STATE,
                 'failure_message': failure_message
             }
         )
@@ -119,13 +122,7 @@ class PostProcessingContext:
         # the DB is left locked for a long period leading to timeouts.
         commit()
 
-        if exists(file_dest):
-            LOGGER.warning(
-                f'The file/folder {file_dest} already exists; replacing with downloaded file'
-            )
-            delete_file_folder(file_dest)
-
-        rename_file(self.download.files[0], file_dest)
+        move_download_no_replace(self.download.files[0], file_dest)
         self.download.files = [file_dest]
         return
 
@@ -178,12 +175,6 @@ class PostProcessingContext:
         # the DB is left locked for a long period leading to timeouts.
         commit()
 
-        if exists(file_dest):
-            LOGGER.warning(
-                f'The file/folder {file_dest} already exists; replacing with downloaded file'
-            )
-            delete_file_folder(file_dest)
-
         copy_directory(self.download.files[0], file_dest)
 
         self.download.files = extract_files_from_folder(
@@ -229,7 +220,11 @@ class PostProcessingContext:
 
             new_file = set_detected_extension(file)
             if new_file != file:
-                rename_file(file, new_file)
+                try:
+                    move_download_no_replace(file, new_file)
+                except FileExistsError:
+                    LOGGER.warning('Extension correction skipped; destination exists: %s', new_file)
+                    continue
                 self.download.files[idx] = new_file
                 renamed_files[file] = new_file
 
@@ -269,13 +264,75 @@ class PostProcessor:
         self.ctx = PostProcessingContext(download)
         return
 
+    def _stage_issue_pack(self) -> bool:
+        from zipfile import BadZipFile
+        from backend.features.bundle_import import BundleBlocked, auto_import_bundle, stage_bundle
+
+        settings = Settings().sv
+        if not (settings.convert and settings.extract_issue_ranges and len(self.download.files) == 1):
+            return False
+
+        def record_staged():
+            self.ctx.add_to_history()
+            get_db().execute('DELETE FROM download_queue WHERE id=?', (self.download.id,))
+
+        try:
+            ids = stage_bundle(self.download.files[0], self.download.volume_id,
+                               self.download.covered_issues, self.download.title, record_staged)
+        except (BundleBlocked, BadZipFile, OSError) as e:
+            LOGGER.warning('Bundle staging failed for download %s: %s', self.download.id, e)
+            self.download.state = DownloadState.FAILED_STATE
+            self.ctx.add_to_history(failure_message='Could not stage the bundle. The original is still in the download folder.')
+            self.ctx.remove_from_queue()
+            return True
+        if ids is None:
+            return False
+        try:
+            self.ctx.delete_file()
+        except OSError:
+            LOGGER.warning('Could not remove original staged bundle %s', self.download.id)
+        auto_import_bundle(ids)
+        return True
+
+    def _skip_partial(self, *, inspect_contents: bool, dequeue: bool = True) -> bool:
+        paths = [Path(file) for file in self.download.files]
+        blocked = getattr(self.download, 'partial_source_name', False) or any(
+            marked_partial(path.name) for path in paths if not path.is_dir())
+        if not blocked and inspect_contents:
+            try:
+                for path in paths:
+                    files = (child for child in path.rglob('*') if not child.is_symlink()
+                             and child.is_file() and child.suffix.lower() in FileConstants.SCANNABLE_EXTENSIONS
+                             ) if path.is_dir() else (path,)
+                    if any(marked_partial(file.name) or (file.is_file() and has_partial_members(file)) for file in files):
+                        blocked = True
+                        break
+            except (OSError, ValueError, RuntimeError) as exc:
+                LOGGER.warning('Could not inspect download %s before import: %s', self.download.id, type(exc).__name__)
+                return self._record_import_block('Could not inspect the download for partial comics.', dequeue)
+        return self._record_import_block(ONLY_IMPORT_REASON, dequeue) if blocked else False
+
+    def _record_import_block(self, reason: str, dequeue: bool) -> bool:
+        LOGGER.info('Download %s: %s', self.download.id, reason)
+        self.ctx.add_to_history(failure_message=reason)
+        if dequeue:
+            self.ctx.remove_from_queue()
+        return True
+
     def success(self) -> None:
         LOGGER.info(
             f'Postprocessing of successful download: {self.download.id}'
         )
+        if (self._skip_partial(inspect_contents=False) or self._stage_issue_pack()
+                or self._skip_partial(inspect_contents=True)):
+            return
+        try:
+            self.ctx.move_to_dest()
+        except FileExistsError:
+            self._record_import_block('The destination already exists. The download was kept.')
+            return
         self.ctx.remove_from_queue()
         self.ctx.add_to_history()
-        self.ctx.move_to_dest()
         self.ctx.rename_with_proper_extension()
         self.ctx.add_file_to_database()
         self.ctx.convert_file()
@@ -319,9 +376,15 @@ class PostProcessorTorrentsComplete(PostProcessor):
         LOGGER.info(
             f'Postprocessing of successful download: {self.download.id}'
         )
+        if self._skip_partial(inspect_contents=True):
+            return
+        try:
+            self.ctx.move_torrent_to_dest()
+        except FileExistsError:
+            self._record_import_block('The destination already exists. The download was kept.')
+            return
         self.ctx.remove_from_queue()
         self.ctx.add_to_history()
-        self.ctx.move_torrent_to_dest()
         self.ctx.convert_file()
         self.ctx.set_file_properties()
         return
@@ -332,14 +395,30 @@ class PostProcessorTorrentsCopy(PostProcessor):
         LOGGER.info(
             f'Postprocessing of successful download: {self.download.id}'
         )
+        if getattr(self, '_partial_import_blocked', False):
+            self.ctx.remove_from_queue()
+            return
+        if self._skip_partial(inspect_contents=True):
+            return
         self.ctx.remove_from_queue()
         self.ctx.delete_file()
         return
 
     def seeding(self) -> None:
         LOGGER.info(f'Postprocessing of seeding download: {self.download.id}')
+        self._partial_import_blocked = self._skip_partial(inspect_contents=True, dequeue=False)
+        if self._partial_import_blocked:
+            return
+        try:
+            self.ctx.copy_file_torrent()
+        except FileExistsError:
+            self._partial_import_blocked = self._record_import_block(
+                'The destination already exists. The download was kept.', dequeue=False)
+            commit()
+            return
         self.ctx.add_to_history()
-        self.ctx.copy_file_torrent()
+        # Do not carry a history write into the next external-client status poll.
+        commit()
         self.ctx.convert_file()
         self.ctx.set_file_properties()
         self.download.files = self.ctx.original_files

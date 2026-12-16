@@ -1,0 +1,76 @@
+.queue-dialog {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: min(42rem, calc(100vw - 2rem));
+    max-height: 85dvh;
+    padding: 0;
+    color: var(--text-color);
+    background: var(--foreground-color);
+    border: 1px solid var(--border-color);
+    border-radius: .4rem;
+    box-shadow: 0 .8rem 2.5rem #0005;
+    overflow-wrap: anywhere;
+}
+.queue-import-dialog { width: min(58rem, calc(100vw - 2rem)); }
+.queue-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+.queue-dialog > header { position: static; height: auto; padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-color); background: transparent; color: inherit; }
+.queue-dialog h2 { font-size: 1.2rem; }
+.queue-dialog-body { overflow: auto; padding: 1.25rem; }
+.dialog-intro { margin-bottom: 1rem; font-weight: 600; }
+.queue-dialog-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .5rem; padding: .85rem 1.25rem; border-top: 1px solid var(--border-color); background: var(--background-color); }
+.comic-upload-meter:not([hidden]) { display: flex; align-items: center; gap: .75rem; margin-bottom: 1rem; }
+.comic-upload-meter progress { flex: 1; min-width: 0; accent-color: var(--accent-color); }
+#comic-upload-percent { font-variant-numeric: tabular-nums; }
+#comic-upload-footer[hidden] { display: none; }
+.review-batch-controls:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-inline-end: auto; }
+.review-batch-controls small:empty { display: none; }
+#review-volume-filter { min-width: 0; width: 100%; box-sizing: border-box; }
+#review-match select { min-width: 0; }
+.review-cover-pair:not([hidden]) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .65rem;
+    margin-top: .75rem;
+}
+.review-cover-pair figure { margin: 0; min-width: 0; text-align: center; }
+.review-cover-pair figcaption { font-weight: 600; margin-bottom: .4rem; }
+.review-cover-pair figure > div {
+    display: grid;
+    place-items: center;
+    min-height: 7rem;
+    padding: .35rem;
+    background: var(--background-color);
+    border: 1px solid var(--border-color);
+    border-radius: .3rem;
+}
+.review-cover-pair img { display: block; width: 100%; height: min(42dvh, 24rem); object-fit: contain; }
+.review-cover-pair img[hidden] { display: none; }
+.review-cover-pair p { margin: 0; font-size: .9rem; }
+.queue-dialog button, .queue-dialog select { padding: .45rem .75rem; border: 1px solid var(--border-color); border-radius: .25rem; background: var(--foreground-color); color: var(--text-color); }
+.queue-dialog button:hover:not(:disabled) { filter: brightness(.9); }
+.queue-dialog button:disabled { opacity: .5; cursor: default; }
+.queue-dialog .queue-primary { background: var(--accent-color); border-color: var(--accent-color); color: var(--on-accent-color); }
+.queue-dialog .queue-danger { background: #a9353e; border-color: #a9353e; color: white; }
+.queue-form-row:not([hidden]) { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: .5rem 1rem; padding: .85rem 0; border-top: 1px solid var(--border-color); }
+.queue-form-row ul { padding-left: 1.15rem; }
+.queue-form-row small { display: block; margin-top: .4rem; color: var(--dimmed-text-color); }
+.queue-form-row select { max-width: 100%; }
+.queue-feedback:not(:empty) { padding: .65rem .8rem; margin-block: .5rem; border-left: 3px solid var(--accent-color); background: var(--background-color); }
+#queue-file-help { white-space: pre-line; }
+.import-files { list-style: none; padding: 0; }
+.import-files > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .5rem 1rem; padding: .85rem 0; border-bottom: 1px solid var(--border-color); }
+.import-files > li:has(> input) { grid-template-columns: auto minmax(0, 1fr) auto; }
+.import-files strong { overflow-wrap: anywhere; }
+.import-files p { margin-top: .25rem; font-size: .9rem; }
+.import-file-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+
+@media (max-width: 600px) {
+    .import-files > li, .queue-form-row:not([hidden]) { grid-template-columns: 1fr; }
+    .import-files > li:has(> input) { grid-template-columns: auto minmax(0, 1fr); }
+    .import-files > li:has(> input) .import-file-actions { grid-column: 2; }
+}
+
+.queue-dialog::backdrop {
+    background: rgb(0 0 0 / 60%);
+}

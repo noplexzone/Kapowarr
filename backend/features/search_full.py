@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 
 from asyncio import gather, run
-from typing import Dict, List, Set, Tuple, TypedDict, TypeVar, Union
+from typing import Callable, Dict, List, Set, Tuple, TypedDict, TypeVar, Union
 
+from backend.base.custom_exceptions import ExternalClientNotFound
 from backend.base.definitions import (DownloadType, IndexerClient, IssueData,
                                       MatchedSearchResultData, QueryBuilder,
                                       QueryResult, SearchAction,
@@ -12,8 +13,11 @@ from backend.base.file_extraction import refine_special_version
 from backend.base.helpers import (check_overlapping_issues,
                                   extract_year_from_date, force_range)
 from backend.base.logging import LOGGER
+from backend.implementations.external_client_manager import ExternalClients
 from backend.implementations.indexer_client_manager import IndexerClients
-from backend.implementations.matching import check_search_result_match
+from backend.implementations.matching import (check_search_result_match, parse_run_release,
+                                             same_number_issue_for_year)
+from backend.implementations.quality_profiles import volume_profile
 from backend.implementations.query_builder_manager import QueryBuilders
 from backend.implementations.search_action_planner import SearchActionPlanner
 from backend.implementations.volumes import Volume
@@ -36,7 +40,11 @@ class SearchCoordinator:
         self,
         volume_id: int,
         wanted_issues: List[int],
-        include_usenet: bool = False
+        include_usenet: bool = False,
+        grab_usenet: bool = False,
+        *,
+        exhaustive_issue_fallback: bool = False,
+        issue_scoped: bool = False
     ) -> None:
         """Initalise the coordinator.
 
@@ -56,8 +64,17 @@ class SearchCoordinator:
         self.found_results: List[MatchedSearchResultData] = []
         self.found_links: Set[str] = set()
         self.is_issue_search = len(self.wanted_issues) == 1
+        self.issue_scoped = issue_scoped
+        self.grab_usenet = grab_usenet
+        self.open_issue_ids = set(wanted_issues) if exhaustive_issue_fallback else None
+        self.profile = volume_profile(volume_id)
 
         self.indexers: List[IndexerTeam] = []
+        self.failed_indexers: Set[str] = set()
+        self.progress: Union[Callable[[str], None], None] = None
+        self.auto_progress: Union[Callable[[str], None], None] = None
+        self.search_round = 0
+        self._phase: Union[str, None] = None
         for client in IndexerClients.get_all_clients():
             if client.download_type == DownloadType.USENET and not include_usenet:
                 continue
@@ -72,7 +89,8 @@ class SearchCoordinator:
                 "search_action_planner": SearchActionPlanner(
                     self.volume_data,
                     self.issue_data,
-                    wanted_issues
+                    wanted_issues,
+                    exhaustive_issue_fallback=exhaustive_issue_fallback
                 )
             })
 
@@ -108,6 +126,8 @@ class SearchCoordinator:
 
         # Prefer matches (False == 0 == higher rank)
         rating.append(not result['match'])
+        rating.append(self.profile.priority(DownloadType(result.get('download_type', DownloadType.DDL.value))))
+        rating.append(-result.get('quality_score', 0))
 
         # The more words in the search term that are present in
         # the search results' title, the higher ranked it gets
@@ -219,6 +239,28 @@ class SearchCoordinator:
             for (action, query_keys), team in zip(actions, self.indexers)
         ]
 
+        phase = ('packs' if any(action == SearchAction.SEARCH_VOLUME for action, _ in actions)
+                 else 'issues' if any(action == SearchAction.SEARCH_ISSUE for action, _ in actions)
+                 else self._phase)
+        if self.progress and phase and phase != self._phase:
+            self.progress(phase)
+        self._phase = phase
+
+        if self.auto_progress and actions:
+            self.search_round += 1
+            issues = list(dict.fromkeys(
+                keys.issue_number for _, keys in actions if keys.issue_number is not None
+            ))
+            targets = ['volume packs'] if any(keys.issue_number is None for _, keys in actions) else []
+            if issues:
+                numbers = ', '.join(f'#{number}' for number in issues[:3])
+                targets.append(numbers + (f' and {len(issues) - 3} more' if len(issues) > 3 else ''))
+            indexers = 'indexer' if len(actions) == 1 else 'indexers'
+            self.auto_progress(
+                f'Round {self.search_round}: checking {" and ".join(targets)} on '
+                f'{len(actions)} {indexers} · {len(self.found_results)} unique results reviewed'
+            )
+
         result = await gather(*(
             team["indexer"].search(query)
             for query, team in zip(queries, self.indexers)
@@ -234,6 +276,7 @@ class SearchCoordinator:
         """
         calculated_issue_number = None
         issue_year = None
+        selected_issue_id = None
         if self.is_issue_search and self.indexers:
             issue_data = self.indexers[0][
                 "search_action_planner"
@@ -242,13 +285,24 @@ class SearchCoordinator:
             ]
             calculated_issue_number = issue_data.calculated_issue_number
             issue_year = extract_year_from_date(issue_data.date)
+            if self.issue_scoped:
+                selected_issue_id = issue_data.id
+        issues_by_number = {}
+        for issue in self.issue_data:
+            issues_by_number.setdefault(issue.calculated_issue_number, []).append(issue)
+        repeated = {number: issues for number, issues in issues_by_number.items() if len(issues) > 1}
 
         while self.indexers and self.wanted_issues:
             all_results = await self._run_iteration()
+            if not self.indexers:
+                break
+            best_priority = min(self.profile.priority(team['indexer'].download_type) for team in self.indexers)
 
             for (indexer_query, indexer_results), team in zip(
                 all_results, self.indexers
             ):
+                if indexer_results.failed:
+                    self.failed_indexers.add(team['indexer'].title)
                 stats = SearchIterationStats(
                     result_count=len(indexer_results.results),
                     matched_count=0,
@@ -261,6 +315,14 @@ class SearchCoordinator:
                 )
 
                 for indexer_result in indexer_results.results:
+                    if self.grab_usenet and indexer_result.get('_nzb_url'):
+                        indexer_result['search_only'] = False
+                    if indexer_result['year'] is None and indexer_result.get('display_title'):
+                        parsed = parse_run_release(indexer_result['display_title'], self.volume_data)
+                        if parsed['year'] is not None and parsed['year'] == self.volume_data.year:
+                            indexer_result.update(series=parsed['series'], year=parsed['year'],
+                                                  volume_number=parsed['volume_number'], special_version=parsed['special_version'],
+                                                  issue_number=parsed['issue_number'], annual=parsed['annual'])
                     indexer_result = refine_special_version(
                         self.volume_data,
                         indexer_result
@@ -272,10 +334,22 @@ class SearchCoordinator:
                         indexer_result, self.volume_data, self.issue_data,
                         self.number_to_year, calculated_issue_number
                     )
+                    number = indexer_result['issue_number']
+                    if match_result['match'] and repeated and number is not None:
+                        start, end = force_range(number)
+                        if any(start <= n <= end for n in repeated):
+                            # Only issue-specific Usenet grabs carry a stable issue ID to import.
+                            exact = same_number_issue_for_year(repeated.get(start, []), indexer_result['year'])
+                            if (start != end or selected_issue_id is None or exact is None
+                                    or exact.id != selected_issue_id
+                                    or team['indexer'].download_type != DownloadType.USENET):
+                                match_result = {'match': False, 'match_issue': 'Issue number is shared; review required'}
                     if match_result['match']:
                         stats.matched_count += 1
 
-                        if is_duplicate or indexer_result.get('search_only'):
+                        if (is_duplicate or indexer_result.get('search_only')
+                                or self.profile.priority(team['indexer'].download_type) > best_priority):
+                            # Keep the fallback candidate, but don't stop the preferred protocol's search.
                             pass
 
                         elif indexer_result["special_version"]:
@@ -288,26 +362,24 @@ class SearchCoordinator:
                             n_start, n_end = force_range(
                                 indexer_result["issue_number"]
                             )
-                            newly_covered_issue = False
-                            for issue in self.issue_data:
-                                if (
-                                    n_start <= issue.calculated_issue_number
-                                        <= n_end
-                                ):
-                                    try:
-                                        self.wanted_issues.remove(issue.id)
-                                        newly_covered_issue = True
-                                    except ValueError:
-                                        pass
-
-                            if newly_covered_issue:
+                            covered = {issue.id for issue in self.issue_data
+                                       if n_start <= issue.calculated_issue_number <= n_end
+                                       and (n_start != n_end or n_start not in repeated
+                                            or issue.id == selected_issue_id)}
+                            # A pack containing owned or unmonitored issues is not
+                            # selectable and must not suppress individual searches.
+                            if ((self.open_issue_ids is None or covered <= self.open_issue_ids)
+                                    and not covered.isdisjoint(self.wanted_issues)):
+                                self.wanted_issues[:] = [i for i in self.wanted_issues if i not in covered]
                                 stats.new_match_count += 1
 
                     if not is_duplicate:
                         self.found_links.add(indexer_result['link'])
                         self.found_results.append({
                             **indexer_result,
-                            **match_result
+                            **match_result,
+                            'download_type': team['indexer'].download_type.value,
+                            'quality_score': self.profile.score(indexer_result)
                         })
 
                 team["search_action_planner"].process_stats(stats)
@@ -325,7 +397,10 @@ class SearchCoordinator:
 
 def manual_search(
     volume_id: int,
-    issue_id: Union[int, None] = None
+    issue_id: Union[int, None] = None,
+    *,
+    details: Union[dict, None] = None,
+    progress: Union[Callable[[str], None], None] = None
 ) -> List[MatchedSearchResultData]:
     """Do a manual search for a volume or issue.
 
@@ -357,8 +432,14 @@ def manual_search(
         f'#{issue_number}' if issue_number else ''
     )
 
-    coordinator = SearchCoordinator(volume_id, wanted_issues, include_usenet=True)
+    coordinator = SearchCoordinator(volume_id, wanted_issues, include_usenet=True, issue_scoped=issue_id is not None)
+    coordinator.progress = progress
+    indexer_count = len(coordinator.indexers)
     results = run(coordinator.search())
+    if details is not None:
+        details.update(indexer_count=indexer_count,
+                       failed_indexers=sorted(coordinator.failed_indexers, key=str.casefold),
+                       match_count=sum(result['match'] for result in results))
     # Never serialize or log signed URLs. Unmatched results require an
     # explicit override from this particular manual search.
     from backend.implementations.indexer_clients.usenet.Newznab import remember_release
@@ -366,9 +447,12 @@ def manual_search(
         nzb = result.pop('_nzb_url', None)
         if nzb and result['match_issue'] != 'Link is blocklisted':
             remember_release(volume_id, issue_id, result['indexer_id'],
-                             result['link'], result['display_title'], nzb, result['match'])
+                             result['link'], result['display_title'], nzb, result['match'], result['indexer_title'])
             result['search_only'] = False
     LOGGER.debug('Manual search results: %s', results)
+    if details is not None:
+        for result in results:
+            result['score_rules'] = coordinator.profile.matching_rules(result)
     return results
 
 
@@ -440,7 +524,9 @@ def choose_downloads(
 
 def auto_search(
     volume_id: int,
-    issue_id: Union[int, None] = None
+    issue_id: Union[int, None] = None,
+    *, include_usenet: bool = False,
+    progress: Union[Callable[[str], None], None] = None
 ) -> List[MatchedSearchResultData]:
     """Search for a volume or issue and automatically choose a result.
 
@@ -472,7 +558,7 @@ def auto_search(
     elif issue_id is None:
         # Auto search volume
         # Get open issues (monitored and no file).
-        searchable_issues = volume.get_open_issues()
+        searchable_issues = sorted(volume.get_open_issues(), key=lambda issue: issue[1])
 
     else:
         # Auto search issue
@@ -486,17 +572,40 @@ def auto_search(
         # No issues to search for
         result = []
         LOGGER.debug(f'Auto search results: {result}')
+        if progress:
+            progress('Skipped: no missing monitored issues to search')
         return result
+
+    if progress:
+        progress(f'Preparing searches for {len(searchable_issues)} missing monitored '
+                 f'issue{"" if len(searchable_issues) == 1 else "s"}')
+    if include_usenet:
+        try:
+            ExternalClients.get_least_used_client(DownloadType.USENET)
+        except ExternalClientNotFound:
+            include_usenet = False
 
     coordinator = SearchCoordinator(
         volume_id,
-        [i[0] for i in searchable_issues]
+        [i[0] for i in searchable_issues],
+        include_usenet=include_usenet,
+        grab_usenet=include_usenet,
+        issue_scoped=issue_id is not None,
+        exhaustive_issue_fallback=issue_id is None and volume_data.special_version == SpecialVersion.NORMAL
     )
+    coordinator.auto_progress = progress
     search_results = [
         r
         for r in run(coordinator.search())
-        if r["match"]
+        if r["match"] and not r.get('search_only')
     ]
+    failures = len(coordinator.failed_indexers)
+    warning = (f' · {failures} indexer{"" if failures == 1 else "s"} reported errors'
+               if failures else '')
+    reviewed = len(coordinator.found_results)
+    if progress and coordinator.search_round:
+        progress(f'Selecting releases: {len(search_results)} eligible out of {reviewed} '
+                 f'unique results reviewed{warning}')
 
     if issue_id is not None or volume_data.special_version not in (
         SpecialVersion.NORMAL,
@@ -504,16 +613,40 @@ def auto_search(
     ):
         # We're searching for one "item", so just grab first search result.
         result = search_results[:1] if search_results else []
-        LOGGER.debug('Auto search results: %s', result)
-        return result
+    else:
+        result = choose_downloads(search_results, searchable_issues, volume_issues)
+        if volume_data.special_version == SpecialVersion.NORMAL:
+            # A mixed-ownership range can only be grabbed as individual folder files.
+            # Do not use an ordinary mirror for a release selected on that basis.
+            wanted = {number for _, number in searchable_issues}
+            selected = {number for number in wanted if any(
+                force_range(r['issue_number'])[0] <= number <= force_range(r['issue_number'])[1]
+                for r in result)}
+            for candidate in search_results:
+                covered = candidate['issue_number']
+                if (candidate.get('download_type') != DownloadType.DDL.value
+                        or candidate in result or not isinstance(covered, tuple)
+                        or not any(covered[0] <= n <= covered[1] for n in wanted - selected)):
+                    continue
+                indexer = IndexerClients.get_client(candidate['indexer_id'])
+                if indexer.download_type == DownloadType.DDL and indexer.client_type == 'GetComics':
+                    result.append(dict(candidate, _members_only=True))
+                    break
 
-    # We're searching for a volume, so we might download multiple search results.
-    # Find a combination of search results that download the most issues.
-    chosen_downloads = choose_downloads(
-        search_results,
-        searchable_issues,
-        volume_issues
-    )
 
-    LOGGER.debug('Auto search results: %s', chosen_downloads)
-    return chosen_downloads
+    if progress and not result:
+        progress(f'No releases selected · {reviewed} unique results reviewed{warning}'
+                 if coordinator.search_round else 'No eligible indexers available for this search')
+    return _prepare_auto_grabs(result, volume_id, issue_id)
+
+
+def _prepare_auto_grabs(results: List[MatchedSearchResultData], volume_id: int,
+                        issue_id: Union[int, None]) -> List[MatchedSearchResultData]:
+    from backend.implementations.indexer_clients.usenet.Newznab import remember_release
+    for result in results:
+        nzb = result.pop('_nzb_url', None)
+        if nzb:
+            remember_release(volume_id, issue_id, result['indexer_id'],
+                             result['link'], result['display_title'], nzb, True, result['indexer_title'])
+    LOGGER.debug('Auto search results: %s', results)
+    return results

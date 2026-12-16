@@ -32,22 +32,22 @@ _MAX_NZB_BYTES = 16 * 1024 * 1024
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
 _RELEASE_TTL = 30 * 60
 _MAX_RELEASES = 2048
-_releases: OrderedDict[Tuple[int, Optional[int], int, str], Tuple[float, str, str, bool]] = OrderedDict()
+_releases: OrderedDict[Tuple[int, Optional[int], int, str], Tuple[float, str, str, bool, str]] = OrderedDict()
 _release_lock = Lock()
 
 
 def remember_release(volume_id: int, issue_id: Optional[int], indexer_id: int,
-                     release_id: str, title: str, url: str, matched: bool) -> None:
+                     release_id: str, title: str, url: str, matched: bool, source_name: str) -> None:
     key = (volume_id, issue_id, indexer_id, release_id)
     with _release_lock:
-        _releases[key] = (monotonic() + _RELEASE_TTL, title, url, matched)
+        _releases[key] = (monotonic() + _RELEASE_TTL, title, url, matched, source_name)
         _releases.move_to_end(key)
         while len(_releases) > _MAX_RELEASES:
             _releases.popitem(last=False)
 
 
 def find_release(volume_id: int, issue_id: Optional[int], indexer_id: int,
-                 release_id: str) -> Optional[Tuple[str, str, bool]]:
+                 release_id: str) -> Optional[Tuple[str, str, bool, str]]:
     with _release_lock:
         entry = _releases.get((volume_id, issue_id, indexer_id, release_id))
         if entry and entry[0] > monotonic():
@@ -104,38 +104,46 @@ def _read_nzb(chunks, deadline: float) -> bytes:
     return bytes(body)
 
 
-def _redirected_nzb(location: str, deadline: float) -> bytes:
-    allowed = {host.strip().lower() for host in
-               getenv('KAPOWARR_NEWZNAB_REDIRECT_HOSTS', '').split(',') if host.strip()}
-    if not location or '\\' in location or any(ord(char) <= 32 for char in location):
-        raise ClientNotWorking(BrokenClientReason.FAILED_PROCESSING_RESPONSE)
-    target = urlsplit(location)
-    host = target.hostname
-    if (target.scheme != 'https' or host not in allowed or
-            target.netloc.lower() not in (host, f'{host}:443') or
-            target.fragment or target.path.startswith('//')):
-        raise ClientNotWorking(BrokenClientReason.FAILED_PROCESSING_RESPONSE)
+def _redirected_nzb(location: str, deadline: float, max_redirects: int) -> bytes:
+    configured_hosts = getenv('KAPOWARR_NEWZNAB_REDIRECT_HOSTS', '').strip()
+    allowed = {host.strip().lower() for host in configured_hosts.split(',') if host.strip()}
+    if not max_redirects and allowed:
+        max_redirects = 1
+    current_url = ''
+    for _ in range(max_redirects):
+        if not location or '\\' in location or any(ord(char) <= 32 or ord(char) == 127 for char in location):
+            break
+        current_url = urljoin(current_url, location)
+        target = urlsplit(current_url)
+        host = target.hostname
+        if (target.scheme != 'https' or not host or (configured_hosts and host not in allowed) or
+                target.netloc.lower() not in (host, f'{host}:443') or
+                target.fragment or target.path.startswith('//')):
+            break
 
-    addresses = [ip_address(entry[4][0]) for entry in getaddrinfo(host, 443, type=SOCK_STREAM)]
-    if not addresses or any(not ip.is_global or ip.is_multicast or ip.is_reserved
-                            for ip in addresses):
-        raise ClientNotWorking(BrokenClientReason.FAILED_PROCESSING_RESPONSE)
-    timeout = deadline - monotonic()
-    if timeout <= 0:
-        raise ClientNotWorking(BrokenClientReason.CONNECTION_ERROR)
+        addresses = [ip_address(entry[4][0]) for entry in getaddrinfo(host, 443, type=SOCK_STREAM)]
+        if not addresses or any(not ip.is_global or ip.is_multicast or ip.is_reserved or
+                                getattr(ip, 'is_site_local', False) for ip in addresses):
+            break
+        timeout = deadline - monotonic()
+        if timeout <= 0:
+            raise ClientNotWorking(BrokenClientReason.CONNECTION_ERROR)
 
-    # Connect to the checked address, keeping hostname-based certificate verification.
-    # A separate connection sends neither the original URL's query nor its auth/cookies.
-    path = target.path or '/'
-    if target.query:
-        path += '?' + target.query
-    with HTTPSConnectionPool(str(addresses[0]), server_hostname=host, assert_hostname=host,
-                             cert_reqs='CERT_REQUIRED', timeout=timeout) as pool:
-        with pool.urlopen('GET', path, headers={'Host': host}, redirect=False,
-                          retries=False, preload_content=False) as response:
-            if response.status != 200:
-                raise ClientNotWorking(BrokenClientReason.FAILED_PROCESSING_RESPONSE)
-            return _read_nzb(response.stream(65536, decode_content=True), deadline)
+        # Use the checked address and verify TLS for the hostname. Only the redirect's
+        # own URL is used; no headers, cookies, or query from the Prowlarr request are copied.
+        path = target.path or '/'
+        if target.query:
+            path += '?' + target.query
+        with HTTPSConnectionPool(str(addresses[0]), server_hostname=host, assert_hostname=host,
+                                 cert_reqs='CERT_REQUIRED', timeout=timeout) as pool:
+            with pool.urlopen('GET', path, headers={'Host': host}, redirect=False,
+                              retries=False, preload_content=False) as response:
+                if response.status == 200:
+                    return _read_nzb(response.stream(65536, decode_content=True), deadline)
+                if response.status not in _REDIRECT_CODES:
+                    break
+                location = response.headers.get('Location', '')
+    raise ClientNotWorking(BrokenClientReason.FAILED_PROCESSING_RESPONSE)
 
 
 async def _fetch(url: str, token: Optional[str], **params: Any) -> Element:
@@ -178,6 +186,8 @@ async def _fetch(url: str, token: Optional[str], **params: Any) -> Element:
     allow_multiple_instances=True
 )
 class NewznabIndexer(BaseIndexerClient):
+    _public_nzb_redirects = 0
+
     def fetch_nzb(self, link: str) -> bytes:
         url = _release_url(self._url, link)
         if url is None:
@@ -189,7 +199,8 @@ class NewznabIndexer(BaseIndexerClient):
                 if response.status_code == 200:
                     body = _read_nzb(response.iter_content(65536), deadline)
                 elif response.status_code in _REDIRECT_CODES:
-                    body = _redirected_nzb(response.headers.get('Location', ''), deadline)
+                    body = _redirected_nzb(response.headers.get('Location', ''), deadline,
+                                           self._public_nzb_redirects)
                 else:
                     raise ClientNotWorking(BrokenClientReason.FAILED_PROCESSING_RESPONSE)
         except (requests.RequestException, HTTPError, OSError, ValueError):
@@ -214,7 +225,7 @@ class NewznabIndexer(BaseIndexerClient):
                                    extended=1)
         except (ClientNotWorking, CredentialInvalid):
             # The exception logs a credential-free reason. Keep other indexers working.
-            return QueryResult([], next_page_available=False)
+            return QueryResult([], next_page_available=False, failed=True)
         items = channel.findall('item')
         results: List[SearchResultData] = []
         for item in items:
@@ -228,25 +239,29 @@ class NewznabIndexer(BaseIndexerClient):
             if size is None and enclosure is not None:
                 size = enclosure.get('length')
             link = (enclosure.get('url') if enclosure is not None else None) or item.findtext('link')
-            nzb = _release_url(self._url, link) if link else None
-            opaque_id = sha256(f'{self.id}:{identity}'.encode()).hexdigest()
-            result: SearchResultData = {
-                **extract_filename_data(title, assume_volume_number=False, fix_year=True),
-                'display_title': title, 'size': _int(size, -1),
-                'link': f'newznab:{opaque_id}', 'indexer_id': self.id,
-                'indexer_title': self.title, 'search_only': True, 'usenet': True
-            }
-            if nzb:
-                result['_nzb_url'] = nzb
-            results.append(result)
+            results.append(self._make_result(title, identity, size, link))
         pagination = channel.find(f'{_NS}response')
         next_page = bool(items and pagination is not None and
                          _int(pagination.get('offset'), offset) == offset and
                          offset + _PAGE_SIZE < _int(pagination.get('total')))
         return QueryResult(results, next_page_available=next_page)
 
+    def _make_result(self, title: str, identity: str, size: Any,
+                     link: Optional[str], provider: Optional[str] = None) -> SearchResultData:
+        nzb = _release_url(self._url, link) if link else None
+        opaque_id = sha256(f'{self.id}:{identity}'.encode()).hexdigest()
+        result: SearchResultData = {
+            **extract_filename_data(title, assume_volume_number=False, fix_year=True),
+            'display_title': title, 'size': _int(size, -1),
+            'link': f'newznab:{opaque_id}', 'indexer_id': self.id,
+            'indexer_title': provider or self.title, 'search_only': True, 'usenet': True
+        }
+        if nzb:
+            result['_nzb_url'] = nzb
+        return result
+
     async def discover(self, last_check: datetime) -> List[SearchResultData]:
-        return []  # RSS/automatic grabs are intentionally not enabled yet.
+        return []  # Usenet grabs require an explicit search action.
 
     async def shutdown(self) -> None:
         pass

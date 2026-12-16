@@ -242,7 +242,7 @@ class ConvertersManager:
         return set(chain.from_iterable(cls.converters.values()))
 
     @classmethod
-    def select_converter(cls, filepath: str) -> Union[ProposedConversion, None]:
+    def select_converter(cls, filepath: str, *, extract_ranges: bool = True) -> Union[ProposedConversion, None]:
         """Get a proposed conversion for the file, based on the current format
         and the format preference.
 
@@ -263,7 +263,7 @@ class ConvertersManager:
             return None
 
         if (
-            settings.extract_issue_ranges
+            extract_ranges and settings.extract_issue_ranges
             and source_format in cls.formats_convertible_to_folder()
             and archive_contains_issues(filepath)
         ):

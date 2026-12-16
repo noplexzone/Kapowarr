@@ -7,9 +7,11 @@ Setting up the database, handling connections, using it and closing it.
 from __future__ import annotations
 
 from os.path import dirname, exists, isdir, join
-from sqlite3 import (PARSE_DECLTYPES, Connection, Cursor, ProgrammingError,
-                     Row, register_adapter, register_converter)
+from sqlite3 import (PARSE_DECLTYPES, SQLITE_BUSY, SQLITE_LOCKED, Connection,
+                     Cursor, OperationalError, ProgrammingError, Row,
+                     register_adapter, register_converter)
 from threading import current_thread
+from time import sleep
 from typing import Any, Dict, Iterable, Iterator, List, Type, Union
 
 from flask import g
@@ -277,6 +279,24 @@ def commit() -> None:
     return
 
 
+class ImportWriterBusy(Exception):
+    """The import could not start its final write; nothing was published."""
+
+
+def begin_import_write(cursor: KapowarrCursor) -> None:
+    """Retry only acquiring the writer, never replay a partially published import."""
+    for delay in (0.1, 0.3, None):
+        try:
+            cursor.execute('BEGIN IMMEDIATE')
+            return
+        except OperationalError as exc:
+            if (getattr(exc, 'sqlite_errorcode', 0) & 0xff) not in (SQLITE_BUSY, SQLITE_LOCKED):
+                raise
+            if delay is None:
+                raise ImportWriterBusy('The library database is busy. The source was kept; retry the import.') from exc
+            sleep(delay)
+
+
 def iter_commit(iterable: Iterable[T]) -> Iterator[T]:
     """Commit the database after yielding each value in the iterable. Also
     commits just before the first iteration starts.
@@ -366,6 +386,8 @@ def setup_db() -> None:
 
     DatabaseMigrationHandler.migrate()
 
+    cursor.execute("UPDATE task_history SET outcome = 'interrupted' WHERE outcome = 'running'")
+
     # Generate api key
     if not settings_values.api_key:
         settings.generate_api_key()
@@ -399,6 +421,24 @@ AFTER DELETE ON root_folders
 BEGIN
     UPDATE library_filters SET root = -OLD.id WHERE root = OLD.id;
 END;
+CREATE TABLE IF NOT EXISTS library_filter_rules(
+    filter_id INTEGER PRIMARY KEY REFERENCES library_filters(id) ON DELETE CASCADE,
+    rules TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS library_filter_rules_root_removed
+AFTER DELETE ON root_folders
+BEGIN
+    UPDATE library_filter_rules SET rules = (
+        SELECT json_group_array(json(CASE
+            WHEN json_extract(value, '$.field') = 'root_folder' AND json_extract(value, '$.value') = OLD.id
+            THEN json_set(value, '$.value', -OLD.id)
+            ELSE value END))
+        FROM json_each(library_filter_rules.rules)
+    ) WHERE EXISTS (
+        SELECT 1 FROM json_each(library_filter_rules.rules)
+        WHERE json_extract(value, '$.field') = 'root_folder' AND json_extract(value, '$.value') = OLD.id
+    );
+END;
 CREATE TABLE IF NOT EXISTS volumes(
     id INTEGER PRIMARY KEY,
     comicvine_id INTEGER NOT NULL,
@@ -419,6 +459,18 @@ CREATE TABLE IF NOT EXISTS volumes(
     special_version_locked BOOL NOT NULL DEFAULT 0,
 
     FOREIGN KEY (root_folder) REFERENCES root_folders(id)
+);
+CREATE TABLE IF NOT EXISTS quality_profiles(
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    protocol TEXT NOT NULL DEFAULT 'any' CHECK (protocol IN ('any', 'usenet', 'ddl')),
+    download_order TEXT,
+    rules TEXT NOT NULL DEFAULT '[]'
+);
+INSERT OR IGNORE INTO quality_profiles (id, name) VALUES (1, 'Default');
+CREATE TABLE IF NOT EXISTS volume_quality_profiles(
+    volume_id INTEGER PRIMARY KEY REFERENCES volumes(id) ON DELETE CASCADE,
+    profile_id INTEGER NOT NULL REFERENCES quality_profiles(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS volumes_covers(
     volume_id INTEGER UNIQUE NOT NULL,
@@ -446,6 +498,7 @@ CREATE INDEX IF NOT EXISTS issues_volume_number_index
     ON issues(volume_id, calculated_issue_number);
 CREATE INDEX IF NOT EXISTS issues_volume_index
     ON issues(volume_id);
+CREATE INDEX IF NOT EXISTS issues_date_index ON issues(date);
 CREATE TABLE IF NOT EXISTS files(
     id INTEGER PRIMARY KEY,
     filepath TEXT UNIQUE NOT NULL,
@@ -466,6 +519,11 @@ CREATE TABLE IF NOT EXISTS issues_files(
 );
 CREATE INDEX IF NOT EXISTS issues_files_issue_id_index
     ON issues_files(issue_id);
+CREATE TABLE IF NOT EXISTS issue_preferred_files(
+    issue_id INTEGER PRIMARY KEY REFERENCES issues(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS issue_preferred_files_file_index ON issue_preferred_files(file_id);
 CREATE TABLE IF NOT EXISTS volume_files(
     file_id INTEGER PRIMARY KEY,
     volume_id INTEGER NOT NULL,
@@ -526,6 +584,15 @@ CREATE TABLE IF NOT EXISTS download_queue(
     FOREIGN KEY (external_client_id) REFERENCES external_download_clients(id),
     FOREIGN KEY (volume_id) REFERENCES volumes(id)
 );
+CREATE TABLE IF NOT EXISTS bundle_imports(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    volume_id INTEGER REFERENCES volumes(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    name TEXT NOT NULL,
+    issue_id INTEGER REFERENCES issues(id) ON DELETE SET NULL,
+    staged_path TEXT NOT NULL UNIQUE,
+    reason TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS download_history(
     web_link TEXT,
     web_title TEXT,
@@ -548,7 +615,10 @@ CREATE TABLE IF NOT EXISTS download_history(
 CREATE TABLE IF NOT EXISTS task_history(
     task_name NOT NULL,
     display_title NOT NULL,
-    run_at INTEGER NOT NULL
+    run_at INTEGER NOT NULL,
+    outcome TEXT,
+    finished_at INTEGER,
+    run_token TEXT
 );
 CREATE TABLE IF NOT EXISTS task_intervals(
     task_name PRIMARY KEY,

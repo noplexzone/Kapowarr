@@ -29,15 +29,21 @@ from backend.base.helpers import (AsyncSession, Session,
                                   fix_year, force_range, get_torrent_info,
                                   normalise_size, normalise_year)
 from backend.base.logging import LOGGER
+from backend.features.mediafire_members import folder_key, list_members, plan_members
 from backend.implementations.blocklist import (add_to_blocklist,
                                                blocklist_contains)
 from backend.implementations.download_client_manager import DownloadClients
 from backend.implementations.download_prepper_manager import DownloadPreppers
 from backend.implementations.external_client_manager import ExternalClients
+from backend.implementations.flaresolverr import FlareSolverrUnavailable
 from backend.implementations.indexer_client_manager import IndexerClients
-from backend.implementations.matching import download_group_filter
+from backend.implementations.matching import download_group_filter, match_release_title
+from backend.implementations.quality_profiles import volume_profile
 from backend.implementations.volumes import Volume
-from backend.internals.db import iter_commit
+from backend.internals.db import get_db
+
+
+BrokenMirror = Tuple[str, GCDownloadService, Optional[str]]
 
 mediafire_dd_regex = compile(
     r'https?://download\d+\.mediafire\.com/',
@@ -415,6 +421,8 @@ async def _purify_link(
 # region Prepper
 @DownloadPreppers.register_prepper(DownloadType.DDL, "GetComics")
 class GetComicsPrepper(DownloadPrepper):
+    members_only = False
+
     @property
     def web_title(self) -> Optional[str]:
         return self._web_title
@@ -452,6 +460,11 @@ class GetComicsPrepper(DownloadPrepper):
                     raise RequestException
 
                 return BeautifulSoup(response.text, 'html.parser')
+
+            except FlareSolverrUnavailable:
+                raise EnqueuingDownloadFailure(
+                    EnqueuingDownloadFailureReason.PROVIDER_UNAVAILABLE
+                ) from None
 
             except RequestException:
                 raise EnqueuingDownloadFailure(
@@ -495,12 +508,21 @@ class GetComicsPrepper(DownloadPrepper):
         avoid_gc_preference.remove(GCDownloadService.GETCOMICS)
         avoid_gc_preference.append(GCDownloadService.GETCOMICS)
 
+        profile = volume_profile(self.volume_id)
+
+        def protocol_rank(service: GCDownloadService) -> int:
+            if not profile.download_order:
+                return 0
+            protocol = DownloadType.TORRENT if service == GCDownloadService.GETCOMICS_TORRENT else DownloadType.DDL
+            return profile.priority(protocol)
+
         for group in download_groups:
             group["links"] = {
                 k: v
                 for k, v in sorted(
                     group["links"].items(),
                     key=lambda k: (
+                        protocol_rank(k[0]),
                         avoid_gc_preference.index(k[0].value)
 
                         if indexer_data["gc_avoid_large_downloads"]
@@ -593,43 +615,80 @@ class GetComicsPrepper(DownloadPrepper):
         LOGGER.debug(f'Link paths: {link_paths}')
         return link_paths
 
+    def __folder_downloads(self, key, group):
+        volume = Volume(self.volume_id)
+        data = volume.get_data()
+        wanted = {i for i, _ in volume.get_open_issues()}
+        if self.issue_id is not None:
+            wanted &= {self.issue_id}
+        if not data.monitored or not wanted or self.force_match:
+            return []
+        competing_years = [year for title, alt, year in get_db().execute(
+            'SELECT title, alt_title, year FROM volumes WHERE id != ?', (self.volume_id,)
+        ) if any(match_release_title(data.title, data.alt_title, name, 'annual' in title.lower())
+                 for name in (title, alt) if name)]
+        members = list_members(key)
+        if members is None:
+            return []
+        planned = plan_members(members, data, volume.get_issues(_skip_files=True),
+                               group['info']['issue_number'], group['web_sub_title'], wanted, competing_years)
+        cls = DownloadClients.get_client(DownloadClientIdentifier.MEDIAFIRE)
+        downloads = []
+        queued = get_db().execute('SELECT download_link, covered_issues FROM download_queue WHERE volume_id=?',
+                                  (self.volume_id,)).fetchall()
+        links = {link for link, _ in queued}
+        ranges = [tuple(map(float, coverage.split(','))) for _, coverage in queued if coverage]
+        for issue_id, number, name, link in planned:
+            if (link in links or blocklist_contains(link)
+                    or any(span[0] <= number <= span[-1] for span in ranges)):
+                continue
+            try:
+                downloads.append(cls(download_link=link, volume_id=self.volume_id, covered_issues=number,
+                                     download_service=GCDownloadService.MEDIAFIRE,
+                                     source_name=GCDownloadService.MEDIAFIRE.value, web_link=self.link,
+                                     web_title=self._web_title, web_sub_title=name))
+            except (DownloadLinkBroken, IssueNotFound, DownloadServiceRateLimitReached):
+                LOGGER.warning('MediaFire member unavailable for volume %d, issue %s', self.volume_id, issue_id)
+        return downloads
+
     async def __purify_download_group(
         self,
-        group: DownloadGroup
-    ) -> Tuple[Union[Download, None], bool]:
+        group: DownloadGroup,
+        broken_mirrors: List[BrokenMirror]
+    ) -> Tuple[List[Download], bool]:
         """Turn a download group into a working link and client for the link.
 
         Args:
             group (DownloadGroup): The download group to convert.
-
-            web_link (str): The link to the web page.
-
-            web_title (Union[str, None]): The title of the GC article.
+            broken_mirrors: Confirmed broken links to persist after probing.
 
         Returns:
-            Tuple[Union[Download, None], bool]: If successful, the download and
-                `False`. If unsuccessful, `None` and whether it failed because
+            Tuple[List[Download], bool]: If successful, the downloads and
+                `False`. If unsuccessful, an empty list and whether it failed because
                 the rate limit of a service was reached.
         """
         limit_reached = False
         for service, links in group['links'].items():
-            for link in iter_commit(links):
+            if self.members_only and service != GCDownloadService.MEDIAFIRE:
+                continue
+            for link in links:
+                key = folder_key(link) if service == GCDownloadService.MEDIAFIRE else None
+                if key:
+                    downloads = self.__folder_downloads(key, group)
+                    if downloads:
+                        return downloads, False
+                    continue
                 try:
                     pure_link, identifier = await _purify_link(service, link)
 
                 except DownloadLinkBroken:
-                    # Link broken
-                    add_to_blocklist(
-                        web_link=self.link,
-                        web_title=self._web_title,
-                        web_sub_title=group['web_sub_title'],
-                        download_link=link,
-                        download_service=service,
-                        volume_id=self.volume_id,
-                        issue_id=self.issue_id,
-                        reason=BlocklistReason.LINK_BROKEN
-                    )
+                    broken_mirrors.append((link, service, group['web_sub_title']))
                     continue
+
+                except FlareSolverrUnavailable:
+                    raise EnqueuingDownloadFailure(
+                        EnqueuingDownloadFailureReason.PROVIDER_UNAVAILABLE
+                    ) from None
 
                 except ClientError:
                     # Link blocked by CF and FS not setup
@@ -639,6 +698,15 @@ class GetComicsPrepper(DownloadPrepper):
                     # Link is rate limited so just go to the next one
                     continue
 
+                key = folder_key(pure_link) if service == GCDownloadService.MEDIAFIRE else None
+                if key:
+                    if not blocklist_contains(pure_link):
+                        downloads = self.__folder_downloads(key, group)
+                        if downloads:
+                            return downloads, False
+                    continue
+                if self.members_only:
+                    continue
                 try:
                     dl_instance = DownloadClients.get_client(identifier)(
                         download_link=pure_link,
@@ -653,22 +721,12 @@ class GetComicsPrepper(DownloadPrepper):
                     )
 
                 except DownloadLinkBroken:
-                    # Link broken
-                    add_to_blocklist(
-                        web_link=self.link,
-                        web_title=self._web_title,
-                        web_sub_title=group['web_sub_title'],
-                        download_link=pure_link,
-                        download_service=service,
-                        volume_id=self.volume_id,
-                        issue_id=self.issue_id,
-                        reason=BlocklistReason.LINK_BROKEN
-                    )
+                    broken_mirrors.append((pure_link, service, group['web_sub_title']))
 
                 except IssueNotFound:
                     # The group refers to issues that don't exist in the
                     # volume, and download is not forced.
-                    return None, False
+                    return [], False
 
                 except DownloadServiceRateLimitReached:
                     # Link works but the download limit for the service is
@@ -676,23 +734,21 @@ class GetComicsPrepper(DownloadPrepper):
                     limit_reached = True
 
                 else:
-                    return dl_instance, limit_reached
+                    return [dl_instance], limit_reached
 
-        return None, limit_reached
+        return [], limit_reached
 
     async def __test_paths(
         self,
-        link_paths: List[List[DownloadGroup]]
+        link_paths: List[List[DownloadGroup]],
+        broken_mirrors: List[BrokenMirror]
     ) -> List[Download]:
         """Test the links of the paths and determine, based on which links work,
         which path to go for.
 
         Args:
             link_paths (List[List[DownloadGroup]]): The link paths.
-
-            web_link (str): The link to the GC article.
-
-            web_title (Union[str, None]): The title of the GC article.
+            broken_mirrors: Confirmed broken links to persist after probing.
 
         Raises:
             EnqueuingDownloadFailure: Failed to extract downloads because no links
@@ -701,22 +757,24 @@ class GetComicsPrepper(DownloadPrepper):
         Returns:
             List[Download]: A list of downloads.
         """
-        downloads: Tuple[Union[Download, None], ...] = tuple()
+        downloads: Tuple[List[Download], ...] = tuple()
         limit_reached: Tuple[bool, ...] = tuple()
         for path in link_paths:
             downloads, limit_reached = zip(*(await gather(*(
-                self.__purify_download_group(group)
+                self.__purify_download_group(group, broken_mirrors)
                 for group in path
             ))))
-            downloads = tuple(d for d in downloads if d is not None)
+            flattened = [download for group in downloads for download in group]
 
-            if not downloads:
+            if not flattened:
                 continue
 
-            LOGGER.debug(f'Chosen links: {downloads}')
-            return list(downloads)
+            LOGGER.debug('Prepared %d downloads', len(flattened))
+            return flattened
 
         # Nothing worked
+        if self.members_only:
+            raise EnqueuingDownloadFailure(EnqueuingDownloadFailureReason.NO_MATCHES)
         if any(limit_reached):
             raise EnqueuingDownloadFailure(
                 EnqueuingDownloadFailureReason.ONLY_RATE_LIMITED_LINKS
@@ -738,6 +796,21 @@ class GetComicsPrepper(DownloadPrepper):
                 EnqueuingDownloadFailureReason.NO_MATCHES
             )
 
-        working_downloads = run(self.__test_paths(link_paths))
-
-        return working_downloads
+        broken_mirrors: List[BrokenMirror] = []
+        try:
+            return run(self.__test_paths(link_paths, broken_mirrors))
+        finally:
+            # Persist only after the event loop finishes or cancels every probe.
+            if broken_mirrors:
+                with get_db():
+                    for link, service, sub_title in dict.fromkeys(broken_mirrors):
+                        add_to_blocklist(
+                            web_link=self.link,
+                            web_title=self._web_title,
+                            web_sub_title=sub_title,
+                            download_link=link,
+                            download_service=service,
+                            volume_id=self.volume_id,
+                            issue_id=self.issue_id,
+                            reason=BlocklistReason.LINK_BROKEN
+                        )

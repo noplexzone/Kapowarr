@@ -220,7 +220,7 @@ async function testEditIndexer(apiKey) {
 		else {
 			// Test failed
 			testButton.classList.add('show-fail');
-			error.innerText = brokenClientReasonMap[json.result.description];
+			error.innerText = brokenClientReasonMap[json.result.description] ?? 'Indexer test failed. Check the URL and credentials.';
 			hide([], [error]);
 		};
 		return json.result.success;
@@ -236,23 +236,35 @@ function deleteIndexer(apiKey) {
 	});
 };
 
-function loadIndexerOptionList(apiKey, downloadType) {
+const indexerProtocols = {1: 'Direct Download', 3: 'Usenet'};
+
+function loadIndexerOptionList(apiKey) {
 	const table = document.querySelector('#choose-indexer-list');
-	table.innerHTML = '';
+	const status = document.querySelector('#indexer-list-status');
 
 	fetchAPI('/indexers/options', apiKey)
 	.then(json => {
-		Object.keys(json.result[downloadType]).forEach(clientType => {
-			const entry = document.createElement('button');
-			entry.innerText = clientType;
-			entry.onclick = e => loadAddIndexer(apiKey, downloadType, clientType);
-			table.appendChild(entry);
-		});
+		if (!json) return;
+		table.replaceChildren();
+		for (const [downloadType, protocol] of Object.entries(indexerProtocols)) {
+			for (const [clientType, options] of Object.entries(json.result[downloadType] ?? {})) {
+				const entry = document.createElement('button');
+				entry.type = 'button';
+				entry.textContent = clientType;
+				entry.setAttribute('aria-label', `${clientType} (${protocol})`);
+				entry.onclick = () => loadAddIndexer(downloadType, clientType, options);
+				table.appendChild(entry);
+			}
+		}
+		status.hidden = true;
 		showWindow('choose-indexer-window');
+	}).catch(() => {
+		status.textContent = 'Could not load indexer types. Try again.';
+		status.hidden = false;
 	});
 };
 
-function loadAddIndexer(apiKey, downloadType, clientType) {
+function loadAddIndexer(downloadType, clientType, clientOptions) {
 	const error = document.querySelector("#add-error");
 	hide([error]);
 
@@ -266,23 +278,20 @@ function loadAddIndexer(apiKey, downloadType, clientType) {
 		'show-success', 'show-fail'
 	)
 	form.querySelectorAll(
-		'#add-title-input, #add-enabled-input, #add-url-input'
+		'#add-title-input, #add-url-input'
 	).forEach(el => el.value = '');
+	form.querySelector('#add-enabled-input').checked = true;
 
-	fetchAPI('/indexers/options', apiKey)
-	.then(json => {
-		const clientOptions = json.result[downloadType][clientType];
-		if (clientOptions.required_tokens.includes('api_token'))
-			addIndexerToken(form, 'add-indexer-token');
+	if (clientOptions.required_tokens.includes('api_token'))
+		addIndexerToken(form, 'add-indexer-token');
 
-		if (clientOptions.required_tokens.includes('gc_avoid_large_downloads'))
-			form.appendChild(createGCAvoidLargeDownloadsInput('add-gc-avoid-input'));
+	if (clientOptions.required_tokens.includes('gc_avoid_large_downloads'))
+		form.appendChild(createGCAvoidLargeDownloadsInput('add-gc-avoid-input'));
 
-		if (clientOptions.required_tokens.includes('gc_service_preference'))
-			form.appendChild(createGCServicePreferenceInput('add-gc-service-preference-input'));
+	if (clientOptions.required_tokens.includes('gc_service_preference'))
+		form.appendChild(createGCServicePreferenceInput('add-gc-service-preference-input'));
 
-		showWindow('add-indexer-window');
-	});
+	showWindow('add-indexer-window');
 };
 
 function saveAddIndexer() {
@@ -354,36 +363,45 @@ async function testAddIndexer(apiKey) {
 	return await sendAPI('POST', '/indexers/test', apiKey, {}, data)
 	.then(response => response.json())
 	.then(json => {
-		if (json.result.success)
+		if (json.result.success) {
 			// Test successful
 			testButton.classList.add('show-success');
-		else
+		} else {
 			// Test failed
 			testButton.classList.add('show-fail');
-			error.innerText = brokenClientReasonMap[json.result.description];
+			error.innerText = brokenClientReasonMap[json.result.description] ?? 'Indexer test failed. Check the URL and credentials.';
 			hide([], [error]);
+		}
 		return json.result.success;
 	});
 };
 
-const typeToList = {
-	1: document.querySelector("#ddl-indexer-list"),
-	3: document.querySelector("#usenet-indexer-list")
-};
-
 function loadIndexers(apiKey) {
-	Object.values(typeToList).forEach(
-		l => l.querySelectorAll(":not(:first-child)").forEach(el => el.remove())
-	);
-	
+	const list = document.querySelector('#indexer-list');
+	const add = document.querySelector('#add-indexer');
+	const status = document.querySelector('#indexer-list-status');
 	fetchAPI('/indexers', apiKey)
 	.then(json => {
-		json.result.forEach(indexer => {
+		if (!json) return;
+		const entries = json.result.map(indexer => {
 			const entry = document.createElement('button');
-			entry.onclick = e => loadEditIndexer(apiKey, indexer.id);
-			entry.innerText = indexer.title;
-			typeToList[indexer.download_type].appendChild(entry);
+			entry.type = 'button';
+			entry.className = 'indexer-card';
+			entry.onclick = () => loadEditIndexer(apiKey, indexer.id);
+			const title = document.createElement('span');
+			title.className = 'indexer-card-name';
+			title.textContent = indexer.title;
+			const meta = document.createElement('span');
+			meta.className = 'indexer-card-meta';
+			meta.textContent = `${indexerProtocols[indexer.download_type] ?? indexer.client_type} · ${indexer.enabled ? 'Enabled' : 'Disabled'}`;
+			entry.append(title, meta);
+			return entry;
 		});
+		list.replaceChildren(...entries, add);
+		status.hidden = true;
+	}).catch(() => {
+		status.textContent = 'Could not load indexers. Refresh the page to try again.';
+		status.hidden = false;
 	});
 };
 
@@ -396,9 +414,7 @@ usingApiKey()
 	document.querySelector('#test-indexer-edit').onclick = e => testEditIndexer(api_key);
 	document.querySelector('#test-indexer-add').onclick = e => testAddIndexer(api_key);
 	
-	Object.entries(typeToList).forEach(tl => {
-		tl[1].querySelector('button:first-child').onclick = e => loadIndexerOptionList(api_key, tl[0]);
-	})
+	document.querySelector('#add-indexer').onclick = () => loadIndexerOptionList(api_key);
 });
 
 document.querySelector('#edit-indexer-form').action = 'javascript:saveEditIndexer()';

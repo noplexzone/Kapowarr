@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Discover{% endblock %}
+{% block css %}
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/poster_cards.css') }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/settings_dialog.css') }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/discover.css') }}">
+{% endblock %}
+{% block js %}
+	<script src="{{ url_for('static', filename='js/add_volume_dialog.js') }}" defer></script>
+	<script src="{{ url_for('static', filename='js/discover.js') }}" defer></script>
+{% endblock %}
+{% block windows %}{% include "add_volume_dialog.html" %}{% endblock %}
+{% block main %}
+<main id="discover-page">
+	<div class="discover-content">
+		<h1>Discover</h1>
+		<p>Start with the last 30 days of Comic Vine’s on-sale dates. Load older releases without changing your filters.</p>
+		<div class="discover-controls">
+			<div>
+				<label for="discover-view">View</label>
+				<select id="discover-view">
+					<option value="recent">Recently Released</option>
+					<option value="new">New Series</option>
+				</select>
+			</div>
+			<div>
+				<label for="discover-publisher">Publisher</label>
+				<select id="discover-publisher"><option value="">All publishers</option></select>
+			</div>
+			<label><input id="discover-hide-library" type="checkbox"> Hide series already in library</label>
+		</div>
+		<p id="discover-feed-status" role="status">Loading releases…</p>
+		<p id="discover-count" role="status"></p>
+		<button type="button" class="theme-control" id="discover-retry" hidden>Retry</button>
+		<div id="discover-results" class="discover-results" aria-busy="true"></div>
+		<section id="discover-remainder" class="discover-remainder" aria-label="Remaining matches" hidden></section>
+		<div class="discover-navigation">
+			<button type="button" class="theme-control" id="discover-more" hidden>Show more matches</button>
+			<button type="button" class="theme-control" id="discover-older" hidden>Load older releases</button>
+		</div>
+		<p id="discover-archive-status" role="status"></p>
+	</div>
+</main>
+{% endblock %}

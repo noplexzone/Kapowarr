@@ -2,30 +2,38 @@
 {% from "base.html" import icon_button %}
 {% block title %}Queue{% endblock %}
 {% block css %}
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/import_review.css') }}">
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/queue.css') }}">
 {% endblock %}
 {% block js %}
+	<script src="{{ url_for('static', filename='js/import_review.js') }}" defer></script>
 	<script src="{{ url_for('static', filename='js/queue.js') }}" defer></script>
 {% endblock %}
 
 {% block pre_build_rows %}
 <tr class="queue-entry">
+	<td class="selection-column"><input type="checkbox" class="select-entry"></td>
 	<td class="status-column">
-		<span class="queue-status"></span>
-		<small class="import-message" aria-live="polite"></small>
-		<a class="mapping-help" href="{{ url_for('ui.ui_download_clients', _anchor='remote-path-mappings') }}" hidden>Remote Path Mappings</a>
+		<span class="status-wrap">
+			<svg class="queue-status" tabindex="0" role="img" viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
+				<path d="M10 3h4v8h4l-6 6-6-6h4zM4 18h16v3H4z"/>
+			</svg>
+			<small class="import-message" role="tooltip" popover="manual"></small>
+		</span>
+		<small class="queue-blocker" hidden></small>
+		<a class="client-help" href="{{ url_for('ui.ui_download_clients', _anchor='remote-path-mappings') }}" hidden>Check download client</a>
 	</td>
-	<td>
-		<a href="" target="_blank"></a>
+	<td class="title-column">
+		<a href=""></a>
 	</td>
-	<td class="status-column">
+	<td class="source-column">
         <a href="" target="_blank"></a>
     </td>
-	<td class="number-column"></td>
-	<td class="number-column"></td>
-	<td class="number-column"></td>
+	<td class="number-column queue-size"></td>
+	<td class="number-column queue-speed"></td>
+	<td class="number-column queue-progress"></td>
 	<td class="option-column">
-		<button type="button" class="import-dl" hidden>Retry Import</button>
+		<button type="button" class="import-dl" hidden></button>
         <button title="Move download up" class="move-up-dl">
 			<img src="{{ url_for('static', filename='img/arrow_up.svg') }}">
         </button>
@@ -33,11 +41,8 @@
 			<img src="{{ url_for('static', filename='img/arrow_down.svg') }}">
         </button>
 		<button title="Remove download" class="remove-dl">
-			<img src="{{ url_for('static', filename='img/delete.svg') }}">
+			<span aria-hidden="true">×</span>
 		</button>
-        <button title="Remove and blocklist download" class="blocklist-dl">
-            <img src="{{ url_for('static', filename='img/blocklist.svg') }}">
-        </button>
 	</td>
 </tr>
 {% endblock %}
@@ -46,21 +51,42 @@
 <main>
     <section class="tool-bar-container" aria-label="Tool bar">
         <div class="tool-bar">
-            {{ icon_button(
-                "removeall-button",
-                "Remove all downloads from the queue",
-                "delete.svg",
-                "Remove All"
-            ) }}
+            {{ icon_button('queue-refresh', 'Refresh', 'refresh.svg', 'Refresh') }}
+            <span class="queue-toolbar-divider" aria-hidden="true"></span>
+            <button id="queue-remove-selected" type="button" disabled><img alt="" src="{{ url_for('static', filename='img/delete.svg') }}">Remove Selected</button>
+            <button id="queue-import-selected" type="button" disabled><img alt="" src="{{ url_for('static', filename='img/manual_search.svg') }}">Import Selected</button>
         </div>
     </section>
-    <div class="icon-text-color">
+    {% include "import_review.html" %}
+    <dialog class="queue-dialog" id="queue-remove-dialog" aria-labelledby="queue-remove-heading">
+        <header><h2 id="queue-remove-heading">Remove from Queue</h2></header>
+        <div class="queue-dialog-body">
+            <p id="queue-remove-title" class="dialog-intro"></p>
+            <ul id="queue-remove-help"></ul>
+            <div class="queue-form-row queue-blocklist-row">
+                <div>
+                    <label for="queue-remove-action" id="queue-remove-action-label">Blocklist Release</label>
+                    <small id="queue-remove-action-help"></small>
+                </div>
+                <select id="queue-remove-action" aria-describedby="queue-remove-action-help">
+                    <option value="remove">Do not Blocklist</option>
+                    <option value="search">Blocklist and Search</option>
+                    <option value="blocklist">Blocklist Only</option>
+                </select>
+            </div>
+            <p id="queue-remove-message" class="queue-feedback" role="status"></p>
+        </div>
+        <form method="dialog" class="queue-dialog-footer"><button autofocus>Cancel</button><button type="button" class="queue-danger" id="queue-remove-confirm">Remove</button></form>
+    </dialog>
+    <p id="bundle-load-error" role="status" hidden></p>
+    <div class="icon-text-color queue-table">
         <table>
             <thead>
                 <tr>
+                    <th class="selection-column"><input type="checkbox" id="queue-select-all" aria-label="Select all queue entries" disabled></th>
                     <th class="status-column">Status</th>
                     <th>Title</th>
-                    <th class="status-column">Source</th>
+                    <th class="source-column">Source</th>
                     <th class="number-column">Size</th>
                     <th class="number-column">Speed</th>
                     <th class="number-column">Progress</th>
@@ -69,9 +95,7 @@
             </thead>
             <tbody id="queue"></tbody>
         </table>
+        <p id="empty-window" hidden>Queue empty</p>
     </div>
-    <section id="empty-window" class="loading-screen">
-        <p>Queue empty</p>
-    </section>
 </main>
 {% endblock main %}

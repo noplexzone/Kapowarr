@@ -16,7 +16,7 @@ body {
 #text-container h1 {
 	margin-bottom: .5rem;
 
-	color: var(--accent-color);
+	color: var(--accent-text-color);
 
 	font-size: min(20vw, 8rem);
 }
@@ -37,9 +37,10 @@ input {
 
 	padding: .6rem;
 	outline: 0;
-	border: 1px solid transparent;
+	border: 1px solid var(--border-color);
 	border-radius: 4px;
-	color: var(--dark-color);
+	color: var(--text-color);
+	background: var(--foreground-color);
 
 	font-size: 1.3rem;
 
@@ -51,6 +52,7 @@ input:focus {
 }
 
 input::placeholder {
+	color: var(--dimmed-text-color);
 	font-size: .6rem;
 	text-align: right;
 	transition: color .3s ease-out;
@@ -63,7 +65,7 @@ input:focus::placeholder {
 #login-form button {
 	padding: .5rem 1.6rem;
 	border-radius: 3px;
-	color: var(--dark-color);
+	color: var(--on-accent-color);
 	background-color: var(--accent-color);
 
 	font-size: 1.1rem;

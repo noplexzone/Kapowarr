@@ -1,0 +1,49 @@
+<dialog id="add-window" class="settings-dialog" aria-labelledby="add-title">
+	<form id="add-form">
+		<h2 id="add-title">Add Comic</h2>
+		<div class="add-comic-body">
+			<div id="add-comic-cover" class="add-comic-cover" aria-hidden="true">No cover</div>
+			<div class="add-comic-info">
+				<p id="add-comic-meta" class="add-comic-meta"></p>
+				<p id="add-comic-summary" class="add-comic-summary"></p>
+				<details id="add-comic-description" class="add-comic-description" hidden>
+					<summary>Full description</summary>
+					<p></p>
+				</details>
+				<div class="add-comic-fields">
+					<label for="rootfolder-input">Root Folder</label>
+					<select id="rootfolder-input" required></select>
+					<label for="add-monitor-input">Monitor</label>
+					<div>
+						<select id="add-monitor-input" aria-describedby="add-monitor-help">
+							<option value="all">All Issues</option>
+							<option value="missing">Missing Issues</option>
+							<option value="future">Future Issues Only</option>
+							<option value="existing">Existing Issues Only</option>
+							<option value="none">None</option>
+						</select>
+						<p id="add-monitor-help" class="add-monitor-help"></p>
+					</div>
+					<label for="volumefolder-input">Volume Folder</label>
+					<input type="text" id="volumefolder-input">
+					<label for="specialoverride-input">Special Version</label>
+					<select id="specialoverride-input">
+						<option value="auto" selected>Automatic</option>
+						<option value="">Normal Volume</option>
+						<option value="tpb">Trade Paperback</option>
+						<option value="one-shot">One Shot</option>
+						<option value="hard-cover">Hardcover</option>
+						<option value="omnibus">Omnibus</option>
+						<option value="volume-as-issue">Volume As Issue</option>
+					</select>
+				</div>
+			</div>
+		</div>
+		<p id="add-volume-status" role="status"></p>
+		<footer class="dialog-actions add-comic-actions">
+			<label class="dialog-checkbox"><input type="checkbox" id="auto-search-input"> Search for missing issues</label>
+			<button type="button" id="cancel-add-volume">Cancel</button>
+			<button id="add-volume" type="submit">Add Comic</button>
+		</footer>
+	</form>
+</dialog>

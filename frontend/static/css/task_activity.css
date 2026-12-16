@@ -1,0 +1,72 @@
+#task-activity-open {
+	align-self: center;
+	margin-inline-start: auto;
+	flex: 0 0 auto;
+	padding: .4rem .55rem;
+	border: 1px solid currentColor;
+	border-radius: .4rem;
+	color: inherit;
+	white-space: nowrap;
+}
+#task-activity-open[hidden], #volume-auto-search-status[hidden] { display: none; }
+#task-activity-count:not([hidden]) {
+	display: inline-block;
+	min-width: 1.35em;
+	margin-inline-start: .2em;
+	padding: 0 .2em;
+	text-align: center;
+	border-radius: 1em;
+	background: var(--on-accent-color);
+	color: var(--accent-color);
+}
+#task-activity {
+	position: fixed;
+	inset: calc(var(--header-height) + .5rem) .75rem auto auto;
+	margin: 0;
+	width: min(29rem, calc(100vw - 1.5rem));
+	max-height: calc(100dvh - var(--header-height) - 1rem);
+	padding: 1rem;
+	border: 1px solid var(--border-color);
+	border-radius: .65rem;
+	background: var(--background-color);
+	color: var(--text-color);
+	overflow: auto;
+	box-shadow: 0 .5rem 2rem #0005;
+}
+#task-activity::backdrop { background: #0003; }
+.task-activity-heading, .task-activity-controls { display: flex; align-items: center; gap: .5rem; }
+.task-activity-heading { justify-content: space-between; }
+.task-activity-heading h2 { margin: 0; font-size: 1.3rem; }
+.task-activity-controls { margin-top: .85rem; }
+#task-activity button {
+	padding: .4rem .65rem;
+	border: 1px solid var(--dimmed-text-color);
+	border-radius: .35rem;
+	color: inherit;
+}
+#task-activity button[aria-pressed="true"] {
+	background: var(--accent-color);
+	border-color: var(--accent-color);
+	color: var(--on-accent-color);
+}
+#task-activity-status { margin: .75rem 0; }
+#task-activity-status:empty { display: none; }
+#task-activity-list { list-style: none; padding: 0; margin: .75rem 0; }
+#task-activity-list li, #volume-auto-search-status {
+	padding: .6rem .75rem;
+	margin-bottom: .5rem;
+	border: 1px solid var(--border-color);
+	border-radius: .4rem;
+	background: var(--foreground-color);
+	overflow-wrap: anywhere;
+}
+#task-activity-list p { margin: .25rem 0; }
+#task-activity-list small { color: var(--dimmed-text-color); }
+#task-activity a { color: var(--accent-text-color); text-decoration: underline; }
+#task-activity progress { display: block; width: 100%; margin-top: .4rem; accent-color: var(--accent-color); }
+#volume-auto-search-status { margin-block: 0 .75rem; }
+@media (max-width: 720px) {
+	#task-activity { inset: auto 0 0; width: 100%; max-width: none; max-height: 75dvh; border-radius: .75rem .75rem 0 0; }
+	body > header #search-container { min-width: 0; }
+	body > header #search-container input { min-width: 0; }
+}

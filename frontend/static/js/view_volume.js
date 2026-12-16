@@ -49,6 +49,7 @@ const enqueueFailureReasonMap = {
     no_matches: "No links found on webpage that match to volume and are not blocklisted",
     no_working_links: "All download links found on the webpage are broken",
     only_rate_limited_links: "All working download links on the webpage are from rate limited services",
+    provider_unavailable: "The download provider is temporarily unavailable",
 
     link_broken: "Download link broken",
     link_rate_limited: "Download link rate limited"
@@ -171,7 +172,7 @@ function fillPage(data, api_key) {
 			.innerText;
 		ViewEls.vol_edit.special_version
 			.querySelector("option[value='auto']")
-			.innerText += ` (${sv_name})`;
+			.innerText = `Automatic (${sv_name})`;
 	};
 
 	// Cover
@@ -194,6 +195,7 @@ function fillPage(data, api_key) {
 
 	// Tags
 	const tags = ViewEls.vol_data.tags;
+	tags.replaceChildren();
 	if (data.year !== null) {
 		const year = document.createElement('p');
 		year.innerText = data.year;
@@ -219,6 +221,7 @@ function fillPage(data, api_key) {
 	const path = ViewEls.vol_data.path;
 	path.innerText = data.folder;
 	path.dataset.root_folder = data.root_folder;
+	path.dataset.qualityProfileId = data.quality_profile_id;
 	path.dataset.volume_folder = data.volume_folder;
 
 	// Descriptions
@@ -289,14 +292,41 @@ function toggleMonitored(api_key) {
 function refreshVolume(api_key) {
 	const button_info = task_to_button[`refresh_and_scan#${volume_id}`];
 	const icon = button_info.button.querySelector('img');
+	if (icon.classList.contains('spinning')) return;
 	icon.src = button_info.loading_icon;
 	icon.classList.add('spinning');
+	showScanFeedback('Refresh & Scan requested…');
 
 	sendAPI('POST', '/system/tasks', api_key, {}, {
 		cmd: 'refresh_and_scan',
 		volume_id: volume_id
+	}).then(response => {
+		if (!response?.ok) throw new Error();
+	}).catch(() => {
+		unspinButton(`refresh_and_scan#${volume_id}`);
+		showScanFeedback('Could not confirm Refresh & Scan.');
 	});
 };
+
+function showScanFeedback(message, review = false) {
+	document.querySelector('#scan-feedback').hidden = false;
+	document.querySelector('#scan-message').textContent = message;
+	document.querySelector('#scan-review').hidden = !review;
+}
+
+function showScanResult(summary) {
+	if (!summary || summary.error) {
+		showScanFeedback(summary?.error || 'Refresh & Scan did not complete.');
+		return;
+	}
+	const metadata = summary.metadata_updated ? 'Metadata refreshed' : 'No metadata returned';
+	if (!summary.folder_scanned) {
+		showScanFeedback(`${metadata} · Volume folder not found; no files scanned.`);
+		return;
+	}
+	const files = summary.matched === 1 ? '1 issue file matched' : `${summary.matched} issue files matched`;
+	showScanFeedback(`${metadata} · ${files} · ${summary.unmatched} to review`, summary.unmatched > 0);
+}
 
 function autosearchVolume(api_key) {
 	const button_info = task_to_button[`auto_search#${volume_id}`];
@@ -326,14 +356,23 @@ function autosearchIssue(issue_id, api_key) {
 //
 // Manual search
 //
+let activeManualSearch;
+
 function showManualSearch(api_key, issue_id=null) {
 	// Display searching message
 	const message = document.querySelector('#searching-message');
 	const table = document.querySelector('#search-result-table');
 	const tbody = table.querySelector('tbody');
 
-	message.textContent = 'Searching…';
+	const searchId = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
+	activeManualSearch = searchId;
+	message.textContent = 'Starting search…';
 	hide([table], [message]);
+	const onProgress = data => {
+		if (data.search_id === activeManualSearch && data.search_id === searchId)
+			message.textContent = data.phase === 'packs' ? 'Checking for series packs…' : 'Searching individual issues…';
+	};
+	socket?.on('search_progress', onProgress);
 
 	// Show window
 	showWindow('manual-search-window');
@@ -344,9 +383,18 @@ function showManualSearch(api_key, issue_id=null) {
 			? `/issues/${issue_id}/manualsearch`
 			: `/volumes/${volume_id}/manualsearch`;
 
-	fetchAPI(url, api_key)
+	fetchAPI(url, api_key, {details: true, search_id: searchId})
 	.then(json => {
-		json.result.forEach(result => {
+		if (activeManualSearch !== searchId || !json) return;
+		const {releases, match_count, failed_indexers, indexer_count} = json.result;
+		const outcome = !indexer_count ? 'No enabled indexers.'
+			: !releases.length ? (failed_indexers.length ? 'No releases returned.' : 'No releases found.')
+			: !match_count ? `${releases.length} release(s) found, but none matched.`
+			: `${match_count} of ${releases.length} release(s) matched.`;
+		message.textContent = failed_indexers.length
+			? `${outcome} Indexer search failed: ${failed_indexers.join(', ')}.` : outcome;
+		releases.sort((a, b) => (b.quality_score ?? 0) - (a.quality_score ?? 0));
+		releases.forEach(result => {
 			const entry = ViewEls.pre_build.manual_search.cloneNode(true);
 			tbody.appendChild(entry);
 
@@ -372,8 +420,13 @@ function showManualSearch(api_key, issue_id=null) {
 			title.innerText = result.display_title;
 
 			entry.querySelector('.source-column').innerText = result.indexer_title;
+			entry.querySelector('.score-column').textContent = result.quality_score ?? 0;
 			
 			entry.querySelector('.size-column').innerText = result.size < 0 ? '—' : convertSize(result.size, 1);
+			if (result.match_issue === 'Link is blocklisted') {
+				markBlocklisted(entry, match);
+				return;
+			}
 			if (result.usenet) {
 				setUsenetActions(entry, result, match, api_key, issue_id);
 				return;
@@ -394,33 +447,29 @@ function showManualSearch(api_key, issue_id=null) {
 				e => addManualSearch(result.link, result.indexer_id, true, force_download_button, api_key, issue_id);
 
 			const blocklist_button = entry.querySelector('.search-action-column :nth-child(3)')
-			if (result.match_issue === null || !result.match_issue.includes('blocklist'))
-				// Show blocklist button
-				blocklist_button.onclick =
-					e => blockManualSearch(
-                        result.link, result.display_title,
-                        volume_id, issue_id,
-						blocklist_button,
-						match,
-						api_key
-					);
-			else
-				// No blocklist button
-				blocklist_button.remove()
+			blocklist_button.onclick =
+				() => blockManualSearch(result.link, result.display_title, volume_id,
+					issue_id, blocklist_button, match, api_key);
 		});
 
-		hide([message], [table]);
+		if (releases.length) hide([], [table]);
 	}).catch(() => {
-		message.textContent = 'Could not load search results. Close this window and try again.';
-	});
+		if (activeManualSearch === searchId)
+			message.textContent = 'Could not load search results. Close this window and try again.';
+	}).finally(() => socket?.off('search_progress', onProgress));
 };
+
+function markBlocklisted(entry, match) {
+	setImage(match, images.cancel, 'Link is blocklisted');
+	entry.classList.add('release-blocklisted');
+	const buttons = entry.querySelectorAll('.search-action-column button');
+	buttons.forEach(button => button.disabled = true);
+	buttons[2].title = 'Already blocklisted';
+	buttons[2].setAttribute('aria-label', 'Already blocklisted');
+}
 
 function setUsenetActions(entry, result, match, apiKey, issueId) {
 	const actions = entry.querySelector('.search-action-column');
-	if (result.match_issue === 'Link is blocklisted') {
-		actions.textContent = 'Blocklisted';
-		return;
-	}
 	const [download, force, block] = actions.querySelectorAll('button');
 	const status = document.createElement('span');
 	status.setAttribute('role', 'status');
@@ -476,8 +525,8 @@ function setUsenetActions(entry, result, match, apiKey, issueId) {
 				download_link: result.link, download_service: 'Usenet',
 				volume_id, issue_id: issueId, reason_id: 4
 			});
-			setImage(match, images.cancel, 'Link is blocklisted');
-			actions.textContent = 'Blocklisted';
+			markBlocklisted(entry, match);
+			status.textContent = 'Blocklisted';
 		} catch {
 			[download.disabled, force.disabled] = disabled;
 			block.disabled = false;
@@ -558,15 +607,7 @@ function blockManualSearch(
         issue_id: issue_id,
 		reason_id: 4
 	})
-	.then(response => {
-        console.log(button, match);
-		button.querySelector('img').src = `${url_base}/static/img/check.svg`;
-        setImage(
-            match,
-            'cancel.svg',
-            'Link is blocklisted'
-        );
-	});
+	.then(() => markBlocklisted(button.closest('tr'), match));
 };
 
 //
@@ -757,6 +798,13 @@ function convertVolume(api_key, issue_id=null) {
 const manageIdToFilepath = {};
 let managed_issues = [];
 let managed_issues_changes = {};
+const deleteManagedButton = document.querySelector('#delete-managed-files');
+const selectedManageRows = () => [...document.querySelectorAll(
+	'#manage-issues-table tbody tr:has(input:checked)'
+)];
+function syncManageDelete() {
+	deleteManagedButton.disabled = !selectedManageRows().length;
+}
 
 function _issuesCoveredByMapping(mapping, no_match_is_tbd=false) {
 	let mapping_value = '';
@@ -782,19 +830,37 @@ function _issuesCoveredByMapping(mapping, no_match_is_tbd=false) {
 	return mapping_value;
 }
 
-function showManageIssues(api_key) {
+function showManageIssues(api_key, selectedPath = null) {
 	managed_issues_changes = {};
 	managed_issues = [];
 	document.querySelector('#selectall-manage-input').checked = false;
 	const table = document.querySelector('#manage-issues-table tbody'),
 		volume_folder = ViewEls.vol_data.path.dataset.volume_folder;
 	table.querySelectorAll('tr:not(:first-child)').forEach(e => e.remove());
+	syncManageDelete();
+	deleteManagedButton.onclick = async () => {
+		const files = selectedManageRows().map(row => manageIdToFilepath[row.dataset.manage_id]);
+		if (!files.length || !window.confirm(`Permanently delete ${files.length} selected file(s) from disk? Files can cover multiple issues.`)) return;
+		const controls = [...document.querySelectorAll('#manage-window input, #manage-window button')];
+		const states = controls.map(control => control.disabled);
+		controls.forEach(control => control.disabled = true);
+		try {
+			await sendAPI('DELETE', `/volumes/${volume_id}/manualmatch`, api_key, {}, files);
+			window.location.reload();
+		} catch {
+			window.alert('Could not finish deleting the selected files. Check the refreshed list before retrying.');
+			controls.forEach((control, index) => control.disabled = states[index]);
+			showManageIssues(api_key);
+		}
+	};
 
 	fetchAPI(`/volumes/${volume_id}/manualmatch`, api_key)
 	.then(json => {
+		let selected;
 		json.result.forEach((mapping, idx) => {
 			const entry = ViewEls.pre_build.manage.cloneNode(true);
 			entry.dataset.manage_id = idx;
+			entry.querySelector('input').onchange = syncManageDelete;
 			manageIdToFilepath[idx] = mapping.filepath;
 
             const short_f = mapping.filepath.slice(
@@ -808,7 +874,15 @@ function showManageIssues(api_key) {
 			entry.querySelector('td:nth-child(3)').innerText = _issuesCoveredByMapping(mapping);
 
 			table.appendChild(entry);
+			if (mapping.filepath === selectedPath && !mapping.issue_ids.length && !mapping.general_file) {
+				selected = entry.querySelector('input');
+			}
 		});
+		if (selected) {
+			selected.checked = true;
+			syncManageDelete();
+			showMatchIssue();
+		}
 	});
 
 	showWindow('manage-window');
@@ -819,13 +893,18 @@ function toggleAllManages() {
 	document.querySelectorAll(
 		'#manage-window tbody input[type="checkbox"]'
 	).forEach(e => e.checked = checked);
+	syncManageDelete();
 };
 
 function submitManagedIssues(api_key) {
 	sendAPI('PUT', `/volumes/${volume_id}/manualmatch`, api_key, {},
 		Object.values(managed_issues_changes)
 	)
-	.then(response => window.location.reload());
+	.then(response => {
+		if (location.hash.startsWith('#link-file='))
+			history.replaceState(null, '', location.pathname + location.search);
+		window.location.reload();
+	});
 };
 
 function fillIssueMatchTable(issues) {
@@ -940,6 +1019,7 @@ function processIssueMatch() {
 		).innerText = _issuesCoveredByMapping(data, no_match_is_tbd=true);
 	});
 	document.querySelector('#selectall-manage-input').checked = false;
+	syncManageDelete();
 	showWindow('manage-window');
 };
 
@@ -950,8 +1030,16 @@ function showEdit(api_key) {
 	const volume_root_folder = parseInt(ViewEls.vol_data.path.dataset.root_folder),
 	volume_folder = ViewEls.vol_data.path.dataset.volume_folder;
 	
-	fetchAPI('/rootfolder', api_key)
-	.then(json => {
+	Promise.all([fetchAPI('/rootfolder', api_key), fetchAPI('/quality-profiles', api_key)])
+	.then(([json, profiles]) => {
+		if (!json || !profiles) return;
+		const select = document.querySelector('#quality-profile-input');
+		const selected = Number(ViewEls.vol_data.path.dataset.qualityProfileId);
+		select.replaceChildren(...profiles.result.map(profile => new Option(
+			profile.id === 1 ? `${profile.name} (default)` : profile.name, profile.id
+		)));
+		select.value = profiles.result.some(profile => profile.id === selected) ? selected : 1;
+		document.querySelector('#edit-volume-error').hidden = true;
 		ViewEls.vol_edit.root_folder.innerHTML = '';
 		json.result.forEach(root_folder => {
 			const entry = document.createElement('option');
@@ -963,7 +1051,7 @@ function showEdit(api_key) {
 			ViewEls.vol_edit.root_folder.appendChild(entry);
 		});
 		showWindow('edit-window');
-	});
+	}).catch(() => window.alert('Could not load folders and profiles. Try opening Edit again.'));
 	ViewEls.vol_edit.monitor.value = ViewEls.vol_data.monitor.dataset.monitored;
 	ViewEls.vol_edit.monitoring_scheme.value = '';
 	ViewEls.vol_edit.volume_folder.value = volume_folder;
@@ -976,7 +1064,8 @@ function editVolume() {
 		'monitored': ViewEls.vol_edit.monitor.value === 'true',
 		'monitor_new_issues': ViewEls.vol_edit.monitor_new_issues.value === 'true',
 		'root_folder': parseInt(ViewEls.vol_edit.root_folder.value),
-		'volume_folder': ViewEls.vol_edit.volume_folder.value
+		'volume_folder': ViewEls.vol_edit.volume_folder.value,
+		'quality_profile_id': Number(document.querySelector('#quality-profile-input').value)
 	};
 	
 	if (ViewEls.vol_edit.monitoring_scheme.value !== '')
@@ -991,7 +1080,11 @@ function editVolume() {
 	usingApiKey()
 	.then(api_key => {
 		sendAPI('PUT', `/volumes/${volume_id}`, api_key, {}, data)
-		.then(response => window.location.reload());
+		.then(response => { if (response) window.location.reload(); })
+		.catch(() => {
+			showWindow('edit-window');
+			document.querySelector('#edit-volume-error').hidden = false;
+		});
 	});
 };
 
@@ -1065,6 +1158,129 @@ function showInfoWindow(window) {
 	);
 };
 
+// XMLHttpRequest exposes request-body progress; fetch only exposes the response.
+function uploadComicFiles(apiKey, form, onProgress, onSent) {
+	return new Promise((resolve, reject) => {
+		const request = new XMLHttpRequest();
+		request.open('POST', `${url_base}/api/volumes/${volume_id}/import-files?api_key=${encodeURIComponent(apiKey)}`);
+		request.responseType = 'json';
+		request.upload.onprogress = onProgress;
+		request.upload.onload = onSent;
+		request.onload = () => {
+			if (request.status >= 200 && request.status < 300 && request.response?.result?.group) {
+				resolve(request.response.result.group);
+			} else {
+				reject({status: request.status, message: request.response?.result?.message});
+			}
+		};
+		request.onerror = request.onabort = () => reject(new Error('Upload interrupted'));
+		request.send(form);
+	});
+}
+
+function initComicUpload(apiKey) {
+	const button = document.querySelector('#import-files-button');
+	const input = document.querySelector('#import-files-input');
+	const {maxFiles, maxBytes, maxGib} = input.dataset;
+	const dialog = document.querySelector('#comic-upload');
+	const phase = document.querySelector('#comic-upload-phase');
+	const meter = document.querySelector('#comic-upload-meter');
+	const progress = document.querySelector('#comic-upload-progress');
+	const percent = document.querySelector('#comic-upload-percent');
+	const note = document.querySelector('#comic-upload-note');
+	const footer = document.querySelector('#comic-upload-footer');
+	const match = document.querySelector('#bundle-import-review');
+	let uploading = false;
+	function warnBeforeLeaving(event) {
+		event.preventDefault();
+		event.returnValue = true;
+	}
+	dialog.addEventListener('cancel', event => { if (uploading) event.preventDefault(); });
+	dialog.addEventListener('close', () => { if (!match.open) button.focus(); });
+	let entries = [];
+	async function loadBatch(group) {
+		const {result} = await fetchAPI('/activity/bundle-imports', apiKey);
+		const files = result.filter(file => file.uploaded && file.group === group);
+		entries = files.length ? [{title: files[0].title, files}] : [];
+	}
+	const review = createImportReview({
+		apiKey,
+		getEntries: () => entries,
+		async refresh([group]) {
+			try { await loadBatch(group); }
+			catch { return false; }
+			try {
+				const {result} = await fetchAPI(`/volumes/${volume_id}`, apiKey);
+				fillPage(result, apiKey);
+			} catch {
+				return false;
+			}
+			return true;
+		},
+		refreshError: 'The review or volume could not be refreshed. Check Activity → Queue for the current state before trying again.'
+	});
+	match.addEventListener('close', () => button.focus());
+	button.onclick = () => input.click();
+	input.onchange = async () => {
+		const files = Array.from(input.files);
+		input.value = '';
+		if (!files.length || uploading) return;
+		const invalid = files.length > Number(maxFiles) || files.reduce((size, file) => size + file.size, 0) > Number(maxBytes)
+			? `Select at most ${maxFiles} files and ${maxGib} GiB per batch.`
+			: files.some(file => !/\.(cbz|cbr)$/i.test(file.name)) ? 'Select CBZ or CBR files.' : '';
+		phase.textContent = invalid ? 'Cannot upload these files' : `Uploading ${files.length} comic ${files.length === 1 ? 'file' : 'files'}…`;
+		note.textContent = invalid || 'Keep this page open. Do not refresh or leave until the import review opens.';
+		progress.removeAttribute('value');
+		progress.setAttribute('aria-label', 'Comic upload progress');
+		percent.textContent = '';
+		meter.hidden = Boolean(invalid);
+		footer.hidden = !invalid;
+		dialog.showModal();
+		if (invalid) return;
+		uploading = true;
+		button.disabled = true;
+		window.addEventListener('beforeunload', warnBeforeLeaving);
+		let staged = false;
+		try {
+			const form = new FormData();
+			for (const file of files) form.append('files', file);
+			const group = await uploadComicFiles(apiKey, form, event => {
+				if (!event.lengthComputable || !event.total) return;
+				progress.value = Math.floor(100 * event.loaded / event.total);
+				percent.textContent = `${progress.value}%`;
+			}, () => {
+				phase.textContent = 'Upload complete. Checking comic files…';
+				progress.removeAttribute('value');
+				progress.setAttribute('aria-label', 'Archive validation in progress');
+				percent.textContent = '';
+			});
+			staged = true;
+			await loadBatch(group);
+			if (!entries.length) throw new Error('No files remain in this batch.');
+			review.open([group]);
+			dialog.close();
+		} catch (error) {
+			if (error.status === 401) {
+				setLocalStorage({api_key: null});
+				window.removeEventListener('beforeunload', warnBeforeLeaving);
+				window.location.href = `${url_base}/login?redirect=${window.location.pathname}`;
+				return;
+			}
+			phase.textContent = staged ? 'Could not open import review' : 'Upload not confirmed';
+			note.textContent = staged ? 'Files were uploaded. Find them in Activity → Queue.' : (error.status === 413
+				? 'The upload exceeds the server’s size limit. Try a smaller batch.'
+				: error.message && error.status ? error.message : 'Check Activity → Queue before trying again.');
+			meter.hidden = true;
+			footer.hidden = false;
+			footer.querySelector('button').focus();
+		} finally {
+			uploading = false;
+			window.removeEventListener('beforeunload', warnBeforeLeaving);
+			button.disabled = false;
+		}
+	};
+}
+
 // code run on load
 
 usingApiKey()
@@ -1076,6 +1292,8 @@ usingApiKey()
 		const issueId = Number(document.querySelector('main').dataset.searchIssueId);
 		if (issueId && json.result.issues.some(issue => issue.id === issueId))
 			showManualSearch(api_key, issueId);
+		else if (location.hash.startsWith('#link-file='))
+			showManageIssues(api_key, new URLSearchParams(location.hash.slice(1)).get('link-file'));
 	})
 	.catch(e => {
 		if (e.status === 404)
@@ -1090,6 +1308,12 @@ usingApiKey()
 	ViewEls.tool_bar.rename.onclick = e => showRename(api_key);
 	ViewEls.tool_bar.convert.onclick = e => showConvert(api_key);
 	ViewEls.tool_bar.manage.onclick = e => showManageIssues(api_key);
+	initComicUpload(api_key);
+	document.querySelector('#scan-review').onclick = () => showManageIssues(api_key);
+	socket?.on('task_ended', data => {
+		if (data.action === 'refresh_and_scan' && data.volume_id === volume_id)
+			showScanResult(data.scan_summary);
+	});
 	ViewEls.tool_bar.edit.onclick = e => showEdit(api_key);
 
 	document.querySelector('#submit-rename').onclick =
@@ -1134,5 +1358,8 @@ document.querySelector('#general-file-match-entry input').onchange = e => handle
 document.querySelector('#cancel-match-issues').onclick = e => showWindow('manage-window');
 document.querySelector('#submit-match-issues').onclick = e => processIssueMatch();
 
-document.querySelector('#edit-form').action = 'javascript:editVolume();';
+document.querySelector('#edit-form').addEventListener('submit', event => {
+	event.preventDefault();
+	editVolume();
+});
 document.querySelector('#delete-form').action = 'javascript:deleteVolume();';

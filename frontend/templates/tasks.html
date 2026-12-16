@@ -23,6 +23,7 @@
 </tr>
 <tr class="history-entry">
 	<td class="title-column"></td>
+	<td class="outcome-column"></td>
 	<td class="date-column"></td>
 </tr>
 {% endblock %}
@@ -72,26 +73,28 @@
 	</section>
 	<div class="main-window">
 		<h2>Scheduled</h2>
+		<p id="task-page-status" role="status"></p>
 		<div class="task-interval-container">
 			<table class="task-interval-table icon-text-color">
 				<thead>
 					<tr>
 						<th>Name</th>
 						<th>Schedule</th>
-						<th>Last Execution</th>
-						<th>Next Execution</th>
+						<th>Latest attempt</th>
+						<th>Next due</th>
 						<th>Actions</th>
 					</tr>
 				</thead>
 				<tbody id="task-intervals"></tbody>
 			</table>
 		</div>
-		<h2>History</h2>
+		<h2>Recent attempts</h2>
 		<table>
 			<thead>
 				<tr>
 					<th>Title</th>
-					<th>Date</th>
+					<th>Outcome</th>
+				<th>Recorded time</th>
 				</tr>
 			</thead>
 			<tbody id="history"></tbody>

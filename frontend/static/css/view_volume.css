@@ -218,6 +218,14 @@ tbody .issue-title:hover {
 	text-align: center;
 }
 
+#scan-feedback:not([hidden]) {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: .5rem;
+	padding: .5rem 0;
+}
+
 #search-result-table {
 	min-width: 550px;
 }
@@ -264,6 +272,16 @@ tbody .issue-title:hover {
 .search-action-column > button {
 	width: 2rem;
 	padding: .40rem;
+}
+
+.release-blocklisted .match-column img,
+.release-blocklisted .search-action-column button:nth-of-type(3) img {
+	filter: brightness(0) saturate(100%) invert(33%) sepia(68%) saturate(2471%) hue-rotate(333deg);
+	opacity: 1;
+}
+
+.release-blocklisted .search-action-column button:nth-of-type(3) {
+	opacity: 1;
 }
 
 .search-action-column > select,

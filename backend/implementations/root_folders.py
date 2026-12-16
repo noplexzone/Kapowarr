@@ -18,6 +18,10 @@ from backend.internals.db import get_db
 from backend.internals.settings import Settings
 from backend.internals.status import StatusHandlers
 
+# Warn based on writable space, not the size of the filesystem or storage pool.
+_ALMOST_FULL_FREE_BYTES = 10 * 1024 ** 3
+_FULL_FREE_BYTES = 1024 ** 3
+
 
 class RootFolders(metaclass=Singleton):
     @lru_cache(1)
@@ -46,7 +50,7 @@ class RootFolders(metaclass=Singleton):
                 disk_usage(root_folder_path)
             )))
 
-            if d_usage["used"] / d_usage["total"] > 0.99:
+            if d_usage["free"] < _FULL_FREE_BYTES:
                 sh = StatusHandlers()
                 sh.report(
                     StatusType.ROOT_FOLDER_FULL,
@@ -57,7 +61,7 @@ class RootFolders(metaclass=Singleton):
                     root_folder_path
                 )
 
-            elif d_usage["used"] / d_usage["total"] > 0.9:
+            elif d_usage["free"] < _ALMOST_FULL_FREE_BYTES:
                 sh = StatusHandlers()
                 sh.report(
                     StatusType.ROOT_FOLDER_ALMOST_FULL,

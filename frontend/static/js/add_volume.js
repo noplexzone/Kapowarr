@@ -8,6 +8,7 @@ const SearchEls = {
 		input: document.querySelector('#search-input')
 	},
 	search_results: document.querySelector('#search-results'),
+	filtered_empty: document.querySelector('#search-filter-empty'),
 	msgs: {
 		blocked: document.querySelector('#search-blocked'),
 		failed: document.querySelector('#search-failed'),
@@ -17,25 +18,12 @@ const SearchEls = {
 		loading: document.querySelector('#search-loading')
 	},
 	filters: {
+		tpb: document.querySelector('#filter-tpb'),
 		translations: document.querySelector('#filter-translations'),
 		publisher: document.querySelector('#filter-publisher'),
 		volume_number: document.querySelector('#filter-volume-number'),
 		year: document.querySelector('#filter-year'),
 		issue_count: document.querySelector('#filter-issue-count')
-	},
-	window: {
-		form: document.querySelector('#add-form'),
-		title: document.querySelector('#add-window h2'),
-		cover: document.querySelector('#add-cover'),
-		cv_input: document.querySelector('#comicvine-input'),
-		monitor_volume_input: document.querySelector('#monitor-volume-input'),
-		monitor_issues_input: document.querySelector('#monitor-issues-input'),
-		monitoring_scheme: document.querySelector('#monitoring-scheme-input'),
-		root_folder_input: document.querySelector('#rootfolder-input'),
-		volume_folder_input: document.querySelector('#volumefolder-input'),
-        special_state_input: document.querySelector('#specialoverride-input'),
-		auto_search_input: document.querySelector('#auto-search-input'),
-		submit: document.querySelector('#add-volume')
 	}
 };
 
@@ -71,10 +59,11 @@ function buildResults(results, api_key) {
 		entry.dataset._volume_number = result.volume_number;
 		entry.dataset._publisher = result.publisher || '';
 		entry.dataset._issue_count = result.issue_count;
+		entry.dataset.tpb = result.is_tpb === true;
 
 		// Only allow adding volume if it isn't already added
 		if (result.already_added === null)
-			entry.onclick = e => showAddWindow(result.comicvine_id, api_key);
+			entry.onclick = () => openAddVolume(result, api_key, id => addAlreadyAdded(entry, id), entry);
 
 		entry.querySelector('img').src = result.cover_link;
 
@@ -265,6 +254,7 @@ function clearSearch(e) {
 
 function applyFilters() {
 	const translation = SearchEls.filters.translations.value,
+		tpb = SearchEls.filters.tpb.value,
 		year = SearchEls.filters.year.value,
 		issue_count = (
 			SearchEls.filters.issue_count.value || ' issues'
@@ -274,12 +264,14 @@ function applyFilters() {
 			).split('Volume ')[1],
 		publisher = SearchEls.filters.publisher.value;
 
-	setLocalStorage({'translated_filter': translation});
+	setLocalStorage({'translated_filter': translation, 'add_volume_tpb_filter': tpb});
 
 	let filter = '';
 
 	if (translation === 'only-english')
 		filter += '[data-_translated="false"]';
+	if (tpb === 'hide')
+		filter += ':not([data-tpb="true"])';
 	if (year !== '')
 		filter += `[data-_year="${year}"]`;
 	if (issue_count === '>1')
@@ -291,13 +283,10 @@ function applyFilters() {
 	if (publisher !== '')
 		filter += `[data-_publisher="${publisher}"]`;
 
-	if (filter === '')
-		hide([], SearchEls.search_results.querySelectorAll('button'));
-	else
-		hide(
-			SearchEls.search_results.querySelectorAll('button'),
-			SearchEls.search_results.querySelectorAll(`button${filter}`)
-		);
+	const entries = SearchEls.search_results.querySelectorAll('.search-entry');
+	const visible = SearchEls.search_results.querySelectorAll(`.search-entry${filter}`);
+	hide(entries, visible);
+	SearchEls.filtered_empty.classList.toggle('hidden', !entries.length || !!visible.length);
 
     setURLParams();
 };
@@ -332,6 +321,7 @@ function setURLParams() {
         params.set('v', SearchEls.filters.volume_number.value);
     if (SearchEls.filters.publisher.value)
         params.set('p', SearchEls.filters.publisher.value);
+    params.set('tpb', SearchEls.filters.tpb.value);
 
     history.pushState({}, "", `?${params.toString()}`);
 };
@@ -360,127 +350,20 @@ function processURLFilters() {
         SearchEls.filters.volume_number.value = params.get('v');
     if (params.get('p'))
         SearchEls.filters.publisher.value = params.get('p');
+    if (['all', 'hide'].includes(params.get('tpb')))
+        SearchEls.filters.tpb.value = params.get('tpb');
 };
 
-//
-// Adding
-//
-function fillRootFolderInput(api_key) {
-	fetchAPI('/rootfolder', api_key)
-	.then(json => {
-		if (json.result.length)
-			json.result.forEach(folder => {
-				const option = document.createElement('option');
-				option.value = folder.id;
-				option.innerText = folder.folder;
-				SearchEls.window.root_folder_input.appendChild(option);
-			});
-		else
-			hide([], [SearchEls.msgs.blocked]);
-	});
-};
-
-function showAddWindow(comicvine_id, api_key) {
-	SearchEls.window.submit.innerText = 'Add Volume';
-	SearchEls.window.submit.style.color = '';
-
-	const volume_data = document.querySelector(
-		`button[data-comicvine_id="${comicvine_id}"]`
-	).dataset;
-	const body = {
-		'comicvine_id': volume_data.comicvine_id,
-		'title': volume_data._title,
-		'year': volume_data._year || null,
-		'volume_number': volume_data._volume_number,
-		'publisher': volume_data._publisher || null
-	};
-
-	sendAPI('POST', '/volumes/search', api_key, {}, body)
-	.then(response => response.json())
-	.then(json => {
-		volume_data._volume_folder = json.result.folder;
-		SearchEls.window.volume_folder_input.value = json.result.folder;
-		showWindow("add-window");
-	});
-
-	SearchEls.window.title.innerText = volume_data.title;
-	SearchEls.window.cover.src = volume_data.cover;
-	SearchEls.window.cv_input.value = comicvine_id;
-    SearchEls.window.special_state_input.value = "auto";
-	
-	const monitoring_pref = getLocalStorage(
-		'monitor_new_volume', 'monitor_new_issues', 'monitoring_scheme'
-	);
-	SearchEls.window.monitor_volume_input.value = monitoring_pref.monitor_new_volume;
-	SearchEls.window.monitor_issues_input.value = monitoring_pref.monitor_new_issues;
-	SearchEls.window.monitoring_scheme.value = monitoring_pref.monitoring_scheme;
-};
-
-function addVolume() {
-	showLoadWindow("add-window");
-	const volume_folder = SearchEls.window.volume_folder_input.value;
-
-	const data = {
-		'comicvine_id': parseInt(SearchEls.window.cv_input.value),
-		'root_folder_id': parseInt(SearchEls.window.root_folder_input.value),
-		'monitor': SearchEls.window.monitor_volume_input.value === "true",
-		'monitoring_scheme': SearchEls.window.monitoring_scheme.value,
-		'monitor_new_issues': SearchEls.window.monitor_issues_input.value === "true",
-		'volume_folder': '',
-        'special_version': SearchEls.window.special_state_input.value || null,
-		'auto_search': SearchEls.window.auto_search_input.checked
-	};
-	if (
-		volume_folder !== ''
-		&& volume_folder !== document.querySelector(
-			`button[data-comicvine_id="${data.comicvine_id}"]`
-		).dataset._volume_folder
-	) {
-		// Custom volume folder
-		data.volume_folder = volume_folder;
-	};
-	
-	setLocalStorage({
-		'monitor_new_volume': data.monitor,
-		'monitor_new_issues': data.monitor_new_issues,
-		'monitoring_scheme': data.monitoring_scheme
-	});
-
-	usingApiKey()
-	.then(api_key => {
-		sendAPI('POST', '/volumes', api_key, {}, data)
-		.then(response => response.json())
-		.then(json => {
-			const entry = document.querySelector(
-				`button[data-comicvine_id="${data.comicvine_id}"]`
-			);
-			addAlreadyAdded(entry, json.result.id);
-			closeWindow();
-		})
-		.catch(e => {
-			if (e.status === 509) {
-				SearchEls.window.submit.innerText = 'Metadata source API rate limit reached';
-				SearchEls.window.submit.style.color = 'var(--error-color)';
-				showWindow("add-window");
-			} else if (e.status === 400) {
-				SearchEls.window.submit.innerText = 'The API key of the metadata source is invalid';
-				SearchEls.window.submit.style.color = 'var(--error-color)';
-				showWindow("add-window");
-			} else
-				console.log(e);
-		});
-	});
-};
-
-// code run on load
-usingApiKey()
-.then(api_key => fillRootFolderInput(api_key));
+// Share the same dialog with Discover.
+usingApiKey().then(async apiKey => {
+	if (apiKey && !(await loadAddVolumeRoots(apiKey))) hide([], [SearchEls.msgs.blocked]);
+});
 
 SearchEls.search_bar.cancel.onclick = clearSearch;
-SearchEls.window.form.action = 'javascript:addVolume();';
 SearchEls.search_bar.bar.action = 'javascript:search();';
 
 SearchEls.filters.translations.onchange =
+SearchEls.filters.tpb.onchange =
 SearchEls.filters.publisher.onchange =
 SearchEls.filters.volume_number.onchange =
 SearchEls.filters.year.onchange =
@@ -492,4 +375,5 @@ SearchEls.filters.translations
     .querySelector(`option[value="${translated_filter}"]`)
     .setAttribute('selected', '');
 
+SearchEls.filters.tpb.value = getLocalStorage('add_volume_tpb_filter').add_volume_tpb_filter === 'hide' ? 'hide' : 'all';
 processURLParams();

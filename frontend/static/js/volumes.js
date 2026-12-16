@@ -41,7 +41,7 @@ const library_els = {
 };
 
 const pre_build_els = {
-	list_entry: document.querySelector('.pre-build-els .list-entry'),
+	poster: document.querySelector('.pre-build-els .library-poster'),
 	table_entry: document.querySelector('.pre-build-els .table-entry')
 };
 
@@ -78,7 +78,7 @@ class LibraryEntry {
 	};
 
 	getProgress() {
-		return this.list_entry.querySelector('.list-prog-num').innerText
+		return this.list_entry.querySelector('.list-prog-num').textContent
 			.split("/")
 			.map(n => parseInt(n));
 	};
@@ -89,39 +89,31 @@ class LibraryEntry {
 	) {
 		downloaded_count = Math.min(downloaded_count, total_count);
 
-		const progress = downloaded_count / total_count * 100;
+		const progress = total_count ? downloaded_count / total_count * 100 : 0;
 		const list_bar = this.list_entry.querySelector('.list-prog-bar'),
 			table_bar = this.table_entry.querySelector('.table-prog-bar');
 
 		this.list_entry.querySelector('.list-prog-num').innerText =
 		this.table_entry.querySelector('.table-prog-num').innerText =
 			`${downloaded_count}/${total_count}`;
+		for (const bar of [list_bar, table_bar])
+			bar.parentElement.title = `${downloaded_count} of ${total_count} monitored issues downloaded`;
 
 		list_bar.style.width =
 		table_bar.style.width =
 			`${progress}%`;
 
-		if (progress === 100)
-			list_bar.style.backgroundColor =
-			table_bar.style.backgroundColor =
-				'var(--success-color)';
-
-		else if (this.list_entry.hasAttribute('monitored'))
-			list_bar.style.backgroundColor =
-			table_bar.style.backgroundColor =
-				'var(--accent-color)';
-
-		else
-			list_bar.style.backgroundColor =
-			table_bar.style.backgroundColor =
-				'var(--error-color)';
+		const fill = progress === 100 ? '--library-progress-complete'
+			: this.list_entry.hasAttribute('monitored') ? '--library-progress-fill'
+			: '--library-progress-unmonitored';
+		list_bar.style.backgroundColor = table_bar.style.backgroundColor = `var(${fill})`;
 
 		return;
 	};
 };
 
 function populateLibrary(volumes, api_key) {
-	library_els.views.list.querySelectorAll('.list-entry').forEach(
+	library_els.views.list.querySelectorAll('.library-poster').forEach(
 		e => e.remove()
 	);
 	library_els.views.table.innerHTML = '';
@@ -131,7 +123,8 @@ function populateLibrary(volumes, api_key) {
 		table_fragment = document.createDocumentFragment();
 
 	volumes.forEach(volume => {
-		const list_entry = pre_build_els.list_entry.cloneNode(true),
+		const poster = pre_build_els.poster.cloneNode(true),
+			list_entry = poster.querySelector('.list-entry'),
 			table_entry = pre_build_els.table_entry.cloneNode(true);
 
 		// Label
@@ -147,6 +140,22 @@ function populateLibrary(volumes, api_key) {
 		list_entry.href =
 		table_entry.querySelector('.table-link').href =
 			`${url_base}/volumes/${volume.id}`;
+		const searchButton = poster.querySelector('.poster-search');
+		searchButton.setAttribute('aria-label', `Auto Search for ${volume.title}`);
+		searchButton.onclick = async () => {
+			searchButton.disabled = true;
+			try {
+				const response = await sendAPI('POST', '/system/tasks', api_key, {}, {cmd: 'auto_search', volume_id: volume.id});
+				if (response) report(`Auto Search queued for ${volume.title}.`);
+			} catch {
+				report(`Could not queue Auto Search for ${volume.title}.`);
+			} finally {
+				searchButton.disabled = false;
+			}
+		};
+		const profile = list_entry.querySelector('.list-profile');
+		profile.title = profile.textContent = volume.quality_profile_name ?? '';
+		profile.hidden = !profile.textContent;
 
 		// Cover
 		list_entry.querySelector('.list-img').src =
@@ -190,7 +199,7 @@ function populateLibrary(volumes, api_key) {
 		);
 
 		// Add to view
-		list_fragment.appendChild(list_entry)
+		list_fragment.appendChild(poster);
 		table_fragment.appendChild(table_entry);
 	});
 
@@ -200,15 +209,17 @@ function populateLibrary(volumes, api_key) {
 
 const updateButton = library_els.task_buttons.update_all;
 const selection = library_els.mass_edit;
+const deleteSelectedSeries = document.querySelector('#delete-selected-series');
 const options = library_els.view_options;
 const direction = document.querySelector('#sort-direction');
 const filterForm = document.querySelector('#library-filter-form');
 const savedMenu = document.querySelector('#saved-filter');
-const removeFilter = document.querySelector('#delete-saved-filter');
-const saveFilter = filterForm.querySelector('[value="save"]');
-const fields = filterForm.elements;
 const actionStatus = document.querySelector('#library-action-status');
-let customFilter = {};
+const filterMenu = document.querySelector('#library-filter-menu');
+const filterEditor = document.querySelector('#library-filter-options');
+const menus = [...document.querySelectorAll('.library-menu')];
+let customFilter = [];
+let restoringFilter = false;
 let matchingIds = [];
 let requestId = 0;
 let ready = false;
@@ -230,10 +241,11 @@ function selectedIds() {
 }
 
 function filtered() {
-	return Boolean(resultsQuery || options.filter.value || Object.values(customFilter).some(Boolean));
+	return Boolean(resultsQuery || options.filter.value || customFilter.length);
 }
 
 function syncToolbar() {
+	filterMenu.toggleAttribute('data-active', Boolean(options.filter.value || customFilter.length));
 	const count = selectedIds().length;
 	selection.select_all.checked = count > 0 && count === matchingIds.length;
 	selection.select_all.indeterminate = count > 0 && count < matchingIds.length;
@@ -241,6 +253,7 @@ function syncToolbar() {
 	selection.button.setAttribute('aria-pressed', String(selection.toggle.checked));
 	selection.button.disabled = !ready || !matchingIds.length;
 	selection.bar.querySelectorAll('[data-action]').forEach(button => button.disabled = !ready || !count);
+	deleteSelectedSeries.disabled = !ready || !count;
 	const label = selection.toggle.checked ? `Update Selected (${count})` : filtered()
 		? `Update Filtered (${matchingIds.length})` : 'Update All';
 	updateButton.querySelector('p').textContent = label;
@@ -252,6 +265,7 @@ function syncToolbar() {
 }
 
 async function fetchLibrary(api_key) {
+	if (restoringFilter) return;
 	const id = ++requestId;
 	ready = false;
 	matchingIds = [];
@@ -273,13 +287,7 @@ async function fetchLibrary(api_key) {
 	try {
 		const json = await fetchAPI('/volumes', api_key, params);
 		if (id !== requestId || !json) return;
-		const { publisher, year, root, missing } = customFilter;
-		const volumes = json.result.filter(volume =>
-			(!publisher || (volume.publisher || '').trim().toLowerCase() === publisher.toLowerCase()) &&
-			(!year || Number(volume.year) === Number(year)) &&
-			(!root || Number(volume.root_folder) === Number(root)) &&
-			(!missing || volume.missing_issues > 0)
-		);
+		const volumes = json.result.filter(volume => customFilter.every(rule => matchesLibraryRule(volume, rule)));
 		resultsQuery = query;
 		matchingIds = volumes.map(volume => volume.id);
 		if (!matchingIds.length) {
@@ -346,66 +354,332 @@ function runAction(api_key, action, args={}) {
 // code run on load
 
 const lib_options = getLocalStorage('lib_sorting', 'lib_view', 'lib_filter');
+const posterForm = document.querySelector('#library-poster-options');
+const posterDefaults = {size: 'medium', progress: true, monitored: true, profile: false, search: false};
+const posterOptions = {...posterDefaults, ...getLocalStorage('lib_poster_options').lib_poster_options};
+for (const [name, fallback] of Object.entries(posterDefaults)) {
+	const input = posterForm.elements.namedItem(name);
+	if (input.type === 'checkbox') input.checked = typeof posterOptions[name] === 'boolean' ? posterOptions[name] : fallback;
+	else input.value = ['small', 'medium', 'large'].includes(posterOptions[name]) ? posterOptions[name] : fallback;
+}
+function applyPosterOptions() {
+	const {list} = library_els.views;
+	return Object.fromEntries(Object.keys(posterDefaults).map(name => {
+		const input = posterForm.elements.namedItem(name);
+		const value = input.type === 'checkbox' ? input.checked : input.value;
+		if (input.type === 'checkbox') list.classList.toggle(`show-${name}`, value);
+		else list.dataset.posterSize = value;
+		return [name, value];
+	}));
+}
+applyPosterOptions();
+posterForm.addEventListener('submit', event => event.preventDefault());
+posterForm.addEventListener('change', () => setLocalStorage({lib_poster_options: applyPosterOptions()}));
 library_els.view_options.sort.value = lib_options.lib_sorting;
 library_els.view_options.view.value = lib_options.lib_view;
 library_els.view_options.filter.value = lib_options.lib_filter;
 const defaultDirection = () => options.sort.value.startsWith('recently_') ? 'desc' : 'asc';
 direction.value = getLocalStorage('lib_direction').lib_direction || defaultDirection();
+const savedFilterKey = String(getLocalStorage('lib_custom_filter').lib_custom_filter || '');
+const filterBuilder = document.querySelector('#library-filter-builder');
+const filterList = document.querySelector('#library-filter-list');
+const ruleList = document.querySelector('#library-filter-rules');
+const addFilter = document.querySelector('#add-library-filter');
+const managerStatus = document.querySelector('#library-filter-manager-status');
+const builderStatus = document.querySelector('#library-filter-builder-status');
+const {fields: ruleFields, operators: ruleOperators, limit: ruleLimit} = JSON.parse(filterForm.dataset.schema);
 let savedFilters = [];
 let filtersLoaded = false;
 let filterBusy = false;
+let roots = [];
+let editKey = '';
 const storedFilters = getLocalStorage('lib_saved_filters').lib_saved_filters;
-const browserFilters = Array.isArray(storedFilters) ? storedFilters.filter(preset =>
-	preset && typeof preset.name === 'string' && preset.criteria) : [];
-const selectedFilter = () => savedFilters.find(filter => String(filter.id) === savedMenu.value);
-const localIndex = () => savedMenu.value.startsWith('browser:') ? Number(savedMenu.value.slice(8)) : -1;
+// Keep browser-only presets usable until explicitly saved to the shared library.
+const browserFilters = new Map((Array.isArray(storedFilters) ? storedFilters : []).flatMap((preset, i) =>
+	preset && typeof preset.name === 'string' && preset.criteria ? [[`browser:${i}`, preset]] : []));
+const presetFor = key => savedFilters.find(filter => String(filter.id) === key) || browserFilters.get(key);
 
-function syncFilterButtons() {
-	savedMenu.disabled = options.filter.disabled = filterBusy;
-	filterForm.querySelectorAll('input, select, button').forEach(control => control.disabled = filterBusy);
-	saveFilter.disabled = filterBusy || !filtersLoaded;
-	saveFilter.textContent = selectedFilter() ? 'Update filter' : localIndex() >= 0 ? 'Save to library' : 'Save filter';
-	removeFilter.disabled = filterBusy || !savedMenu.value;
+function presetRules(preset) {
+	if (!preset) return [];
+	if (preset.rules) return preset.rules;
+	const {publisher, year, root, missing} = preset.criteria;
+	const builtin = preset.builtin;
+	return [
+		builtin === 'wanted' && {field: 'wanted', operator: 'eq', value: true},
+		['monitored', 'unmonitored'].includes(builtin) && {field: 'monitored', operator: 'eq', value: builtin === 'monitored'},
+		publisher && {field: 'publisher', operator: 'eq', value: publisher},
+		year && {field: 'year', operator: 'eq', value: Number(year)},
+		root && {field: 'root_folder', operator: 'eq', value: Number(root)},
+		missing && {field: 'missing_issues', operator: 'gt', value: 0}
+	].filter(Boolean);
 }
 
-function showSavedFilters(index = '') {
-	savedMenu.replaceChildren(new Option('No saved filter', ''));
-	savedFilters.sort((a, b) => a.name.localeCompare(b.name));
-	savedFilters.forEach(filter => savedMenu.add(new Option(filter.name, filter.id)));
-	if (browserFilters.length) {
-		const group = document.createElement('optgroup');
-		group.label = 'This browser only';
-		browserFilters.forEach((filter, i) => group.append(new Option(filter.name, `browser:${i}`)));
-		savedMenu.append(group);
+function matchesLibraryRule(volume, {field, operator, value}) {
+	const kind = ruleFields[field]?.kind;
+	let current = volume[field];
+	switch (field) {
+		case 'wanted': current = volume.issue_count_monitored > volume.issues_downloaded_monitored; break;
+		case 'size_mib': current = Math.floor((volume.total_size || 0) / 1048576); break;
+		case 'issue_progress': current = volume.issue_count ? Math.floor(100 * volume.issues_downloaded / volume.issue_count) : null; break;
 	}
-	savedMenu.value = index;
-	syncFilterButtons();
-}
-
-function showFilterRoot(root) {
-	fields.root.querySelector('[data-unavailable]')?.remove();
-	if (root && !Array.from(fields.root.options).some(option => option.value === String(root))) {
-		const unavailable = new Option(`Root folder #${Math.abs(root)} (unavailable)`, root);
-		unavailable.dataset.unavailable = '';
-		fields.root.add(unavailable);
+	if (kind === 'root' && value < 1) return false;
+	if (kind === 'text') {
+		current = String(current ?? '').trim().toLowerCase();
+		value = String(value).toLowerCase();
+	} else if (current == null || current === '') {
+		return false;
+	} else {
+		current = kind === 'boolean' ? Boolean(current) : Number(current);
 	}
-	fields.root.value = root || '';
+	switch (operator) {
+		case 'eq': return current === value;
+		case 'ne': return current !== value;
+		case 'contains': return current.includes(value);
+		case 'not_contains': return !current.includes(value);
+		case 'starts': return current.startsWith(value);
+		case 'not_starts': return !current.startsWith(value);
+		case 'ends': return current.endsWith(value);
+		case 'not_ends': return !current.endsWith(value);
+		case 'gt': return current > value;
+		case 'gte': return current >= value;
+		case 'lt': return current < value;
+		case 'lte': return current <= value;
+		default: return false;
+	}
 }
 
+function closeLibraryMenu(menu) {
+	menu.open = false;
+	menu.querySelector('summary').focus();
+}
+
+// Keep the existing select values and change handlers as the source of truth.
+function renderLibraryMenu(menu) {
+	menu.querySelectorAll('[data-choices]').forEach(group => {
+		const select = document.getElementById(group.dataset.choices);
+		const choices = [...select.options].filter(option => select !== savedMenu || option.value);
+		group.replaceChildren(...choices.map(option => {
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.textContent = option.textContent + (option.parentElement.tagName === 'OPTGROUP' ? ' (this browser)' : '');
+			button.setAttribute('aria-label', button.textContent);
+			button.disabled = select.disabled || option.disabled;
+			button.setAttribute('aria-pressed', String(option.selected && (select !== options.filter || !savedMenu.value)));
+			button.onclick = () => {
+				if (select.disabled) return;
+				select.value = option.value;
+				closeLibraryMenu(menu);
+				select.dispatchEvent(new Event('change', {bubbles: true}));
+			};
+			return button;
+		}));
+	});
+}
+
+menus.forEach(menu => menu.addEventListener('toggle', () => {
+	if (menu.open) renderLibraryMenu(menu);
+}));
+document.addEventListener('click', event => {
+	menus.forEach(menu => {
+		if (menu.open && !menu.contains(event.target)) menu.open = false;
+	});
+});
+document.addEventListener('keydown', event => {
+	if (event.key !== 'Escape' || event.defaultPrevented) return;
+	const openMenu = menus.find(menu => menu.open);
+	if (openMenu) {
+		event.preventDefault();
+		closeLibraryMenu(openMenu);
+	}
+});
+function filterButton(label, text, action) {
+	const button = document.createElement('button');
+	button.type = 'button';
+	button.textContent = text;
+	button.title = label;
+	button.setAttribute('aria-label', label);
+	button.onclick = action;
+	return button;
+}
+
+function setRootOptions(select, selected) {
+	select.replaceChildren(new Option('Select root folder', ''));
+	roots.forEach(({id, folder}) => select.add(new Option(folder, id)));
+	if (selected && ![...select.options].some(option => option.value === String(selected))) {
+		const unavailable = new Option(`Root folder #${Math.abs(selected)} (unavailable)`, selected);
+		unavailable.disabled = true;
+		select.add(unavailable);
+	}
+	select.value = selected || '';
+}
+
+function syncRuleActions() {
+	const rows = [...ruleList.children];
+	rows.forEach((row, i) => {
+		const label = ruleFields[row.querySelector('[name=field]').value].label;
+		row.removeRule.disabled = filterBusy || rows.length === 1;
+		row.addRule.disabled = filterBusy || rows.length >= ruleLimit;
+		row.removeRule.setAttribute('aria-label', `Remove ${label} condition (${i + 1} of ${rows.length})`);
+	});
+}
+
+function addRule(rule = {field: 'monitored', operator: 'eq', value: true}, focus = false) {
+	const row = document.createElement('div');
+	row.className = 'library-filter-rule';
+	const field = document.createElement('select');
+	field.name = 'field';
+	field.setAttribute('aria-label', 'Field');
+	Object.entries(ruleFields).sort(([, a], [, b]) => a.label.localeCompare(b.label)).forEach(([key, {label}]) =>
+		field.add(new Option(label, key)));
+	field.value = rule.field;
+	const operator = document.createElement('select');
+	operator.name = 'operator';
+	operator.setAttribute('aria-label', 'Operator');
+	const slot = document.createElement('div');
+	const actions = document.createElement('div');
+	actions.className = 'library-filter-rule-actions';
+	row.removeRule = filterButton('Remove filter condition', '−', () => {
+		const neighbor = row.nextElementSibling || row.previousElementSibling;
+		row.remove();
+		syncRuleActions();
+		neighbor.querySelector('[name=field]').focus();
+	});
+	row.addRule = filterButton('Add filter condition', '+', () => addRule(undefined, true));
+	actions.append(row.removeRule, row.addRule);
+	row.append(field, operator, slot, actions);
+
+	function setField(op, value) {
+		const spec = ruleFields[field.value];
+		const choices = ruleOperators[spec.kind] || ruleOperators.choice;
+		operator.replaceChildren(...Object.entries(choices).map(([key, label]) => new Option(label, key)));
+		operator.value = Object.hasOwn(choices, op) ? op : Object.keys(choices)[0];
+		const input = document.createElement(['boolean', 'root'].includes(spec.kind) ? 'select' : 'input');
+		if (spec.kind === 'boolean') {
+			input.add(new Option('Yes', 'true'));
+			input.add(new Option('No', 'false'));
+			input.value = String(value ?? true);
+		} else if (spec.kind === 'root') {
+			input.dataset.filterRoot = '';
+			setRootOptions(input, value);
+		} else {
+			input.type = spec.kind === 'integer' ? 'number' : 'text';
+			if (input.type === 'number') {
+				input.min = spec.min ?? 0;
+				input.max = spec.max ?? Number.MAX_SAFE_INTEGER;
+			} else input.maxLength = 255;
+			input.value = value ?? '';
+		}
+		input.name = 'value';
+		input.required = true;
+		input.setAttribute('aria-label', `${spec.label} value`);
+		slot.replaceChildren(input);
+		syncRuleActions();
+	}
+	field.onchange = () => setField();
+	ruleList.append(row);
+	setField(rule.operator, rule.value);
+	if (focus) field.focus();
+}
+
+function showSavedFilters(key = savedMenu.value) {
+	const entries = [...savedFilters.map(filter => [String(filter.id), filter]), ...browserFilters]
+		.sort(([, a], [, b]) => a.name.localeCompare(b.name));
+	savedMenu.replaceChildren(new Option('', ''));
+	filterList.replaceChildren();
+	for (const [id, {name}] of entries) {
+		const label = browserFilters.has(id) ? `${name} (this browser)` : name;
+		savedMenu.add(new Option(label, id));
+		const row = document.createElement('li');
+		const text = document.createElement('span');
+		text.textContent = label;
+		row.append(text, filterButton(`Edit ${label}`, 'Edit', () => openBuilder(id)),
+			filterButton(`Remove ${label}`, 'Remove', () => deletePreset(id)));
+		filterList.append(row);
+	}
+	savedMenu.value = presetFor(key) ? key : '';
+	addFilter.disabled = !filtersLoaded || filterBusy;
+	filterList.querySelectorAll('button').forEach(button => button.disabled = !filtersLoaded || filterBusy);
+	if (filterMenu.open) renderLibraryMenu(filterMenu);
+}
+
+function openBuilder(key = '') {
+	editKey = key;
+	const preset = presetFor(key);
+	filterForm.elements.name.value = preset?.name || '';
+	builderStatus.textContent = '';
+	ruleList.replaceChildren();
+	const rules = presetRules(preset);
+	if (rules.length) rules.forEach(rule => addRule(rule));
+	else addRule();
+	filterBuilder.showModal();
+	filterForm.elements.name.focus();
+}
+
+function cancelBuilder(event) {
+	if (filterBusy) event?.preventDefault();
+	else filterBuilder.close();
+}
+filterBuilder.addEventListener('cancel', cancelBuilder);
+document.querySelector('#cancel-library-filter').onclick = cancelBuilder;
+addFilter.onclick = () => openBuilder();
+document.querySelector('#edit-library-filters').onclick = () => {
+	closeLibraryMenu(filterMenu);
+	filterEditor.showModal();
+};
+
+function setBuilderBusy(busy) {
+	filterBusy = busy;
+	filterForm.querySelectorAll('input, select, button').forEach(control => control.disabled = busy);
+	syncRuleActions();
+}
+
+function removeBrowserPreset(key) {
+	browserFilters.delete(key);
+	setLocalStorage({lib_saved_filters: storedFilters.map((_, i) => browserFilters.get(`browser:${i}`) || null)});
+}
+
+let deletePreset;
 showSavedFilters();
 syncToolbar();
 
 pageApiKey
 .then(api_key => {
 	if (!api_key) return;
-	fetchLibrary(api_key);
-	fetchStats(api_key);
-	fetchAPI('/library/filters', api_key).then(json => {
+	const selectPreset = (key, builtin = '') => {
+		restoringFilter = false;
+		const preset = presetFor(key);
+		savedMenu.value = preset ? key : '';
+		options.filter.value = preset ? '' : builtin;
+		customFilter = presetRules(preset);
+		setLocalStorage({lib_custom_filter: savedMenu.value, lib_filter: options.filter.value});
+		fetchLibrary(api_key);
+	};
+	const filterLoad = fetchAPI('/library/filters', api_key).then(json => {
 		if (!json) return;
 		savedFilters = json.result;
 		filtersLoaded = true;
-		showSavedFilters(savedMenu.value);
-	}).catch(() => report('Could not load saved filters. Reload the library to retry.'));
+		showSavedFilters();
+	}).catch(() => {
+		managerStatus.textContent = 'Could not load saved filters. Reload the library to retry.';
+		report(managerStatus.textContent);
+	});
+	if (savedFilterKey) {
+		// Do not expose an unfiltered bulk refresh while restoring an active preset.
+		restoringFilter = true;
+		savedMenu.disabled = options.filter.disabled = true;
+		filterLoad.then(() => {
+			savedMenu.disabled = options.filter.disabled = false;
+			if (filterMenu.open) renderLibraryMenu(filterMenu);
+			if (filtersLoaded || browserFilters.has(savedFilterKey)) {
+				restoringFilter = false;
+				selectPreset(savedFilterKey);
+			} else {
+				document.querySelector('#library-empty-message').textContent = 'Could not restore the saved filter';
+				showLibraryPage(library_els.pages.empty);
+			}
+		});
+	} else fetchLibrary(api_key);
+	fetchStats(api_key);
 
 	library_els.search.clear.onclick =
 		e => clearSearch(api_key);
@@ -443,110 +717,87 @@ pageApiKey
 	};
 	library_els.view_options.view.onchange =
 		e => setLocalStorage({'lib_view': library_els.view_options.view.value});
-	library_els.view_options.filter.onchange = () => {
-		// Built-in changes can be saved as part of the selected preset.
-		if (!savedMenu.value) setLocalStorage({lib_filter: options.filter.value});
-		fetchLibrary(api_key);
-	};
+	options.filter.onchange = () => selectPreset('', options.filter.value);
+	savedMenu.onchange = () => selectPreset(savedMenu.value);
 	const massRoot = document.querySelector('select[name="root_folder_id"]');
 	fetchAPI('/rootfolder', api_key).then(json => {
 		if (!json) return;
-		const selectedRoot = fields.root.value;
-		json.result.forEach(({id, folder}) => {
-			fields.root.add(new Option(folder, id));
-			massRoot.add(new Option(folder, id));
-		});
-		showFilterRoot(selectedRoot);
+		roots = json.result;
+		roots.forEach(({id, folder}) => massRoot.add(new Option(folder, id)));
+		ruleList.querySelectorAll('[data-filter-root]').forEach(input => setRootOptions(input, input.value));
 	}).catch(() => report('Could not load root folders.'));
-	savedMenu.onchange = () => {
-		const saved = selectedFilter() || browserFilters[localIndex()];
-		customFilter = saved?.criteria || {};
-		options.filter.value = saved?.builtin || '';
-		fields.publisher.value = customFilter.publisher || '';
-		fields.year.value = customFilter.year || '';
-		showFilterRoot(customFilter.root);
-		fields.missing.checked = Boolean(customFilter.missing);
-		fields.name.value = saved?.name || '';
-		syncFilterButtons();
-		report('');
-		fetchLibrary(api_key);
-	};
-	removeFilter.onclick = async () => {
-		const saved = selectedFilter();
-		const local = localIndex();
-		if (filterBusy || (!saved && local < 0)) return;
+	deletePreset = async key => {
+		const preset = presetFor(key);
+		if (filterBusy || !preset || !window.confirm(`Remove the custom filter “${preset.name}”?`)) return;
 		filterBusy = true;
-		syncFilterButtons();
+		const active = savedMenu.value === key;
+		managerStatus.textContent = '';
+		showSavedFilters();
 		try {
-			if (saved) {
-				const response = await sendAPI('DELETE', `/library/filters/${saved.id}`, api_key);
+			if (browserFilters.has(key)) removeBrowserPreset(key);
+			else {
+				const response = await sendAPI('DELETE', `/library/filters/${preset.id}`, api_key);
 				if (!response) return;
-				savedFilters = savedFilters.filter(filter => filter.id !== saved.id);
-			} else {
-				browserFilters.splice(local, 1);
-				setLocalStorage({lib_saved_filters: browserFilters});
+				savedFilters = savedFilters.filter(filter => filter.id !== preset.id);
 			}
-			showSavedFilters();
-			savedMenu.onchange();
-			report('Filter deleted.');
+			if (active) selectPreset('');
+			managerStatus.textContent = 'Filter removed.';
 		} catch {
-			report('Could not delete the filter. Reload the library and try again.');
+			managerStatus.textContent = 'Could not remove the filter. Reload the library and try again.';
 		} finally {
 			filterBusy = false;
-			syncFilterButtons();
+			showSavedFilters();
+			addFilter.focus();
 		}
 	};
 	filterForm.onsubmit = async event => {
 		event.preventDefault();
-		if (filterBusy) return;
-		const criteria = {
-			publisher: fields.publisher.value.trim(), year: fields.year.valueAsNumber || null,
-			root: Number(fields.root.value) || null, missing: fields.missing.checked
-		};
-		if (event.submitter?.value === 'save') {
-			if (!filtersLoaded) return;
-			const name = fields.name.value.trim();
-			if (!name) {
-				report('Enter a name to save the filter.');
-				fields.name.focus();
-				return;
-			}
-			const builtin = options.filter.value;
-			if (fields.root.selectedOptions[0]?.hasAttribute('data-unavailable')) {
-				report('Choose an available root folder or select Any before saving.');
-				return;
-			}
-			if (!builtin && !Object.values(criteria).some(Boolean)) {
-				report('Choose at least one condition to save a filter.');
-				return;
-			}
-			const saved = selectedFilter();
-			filterBusy = true;
-			syncFilterButtons();
-			try {
-				const response = await sendAPI(saved ? 'PUT' : 'POST',
-					`/library/filters${saved ? `/${saved.id}` : ''}`, api_key, {}, {name, builtin, criteria});
-				if (!response) return;
-				const {result} = await response.json();
-				savedFilters = savedFilters.filter(filter => filter.id !== result.id);
-				savedFilters.push(result);
-				showSavedFilters(String(result.id));
-				savedMenu.onchange();
-				report('Filter saved to the library.');
-			} catch (error) {
-				const body = await error.json?.().catch(() => null);
-				report(body?.result?.value === 'A filter with this name already exists' ? body.result.value
-					: 'Could not save the filter. Reload the library and try again.');
-			} finally {
-				filterBusy = false;
-				syncFilterButtons();
-			}
+		if (filterBusy || !filtersLoaded) return;
+		const name = filterForm.elements.name.value.trim();
+		if (!name) {
+			builderStatus.textContent = 'Enter a label for this filter.';
+			filterForm.elements.name.focus();
 			return;
 		}
-		showSavedFilters();
-		customFilter = criteria;
-		report('');
-		fetchLibrary(api_key);
+		const rules = [];
+		for (const row of ruleList.children) {
+			const field = row.querySelector('[name=field]').value;
+			const operator = row.querySelector('[name=operator]').value;
+			const input = row.querySelector('[name=value]');
+			const kind = ruleFields[field].kind;
+			const raw = input.value.trim();
+			if (!raw || (kind === 'root' && input.selectedOptions[0]?.disabled)) {
+				builderStatus.textContent = `Choose a valid value for ${ruleFields[field].label}.`;
+				input.focus();
+				return;
+			}
+			const value = kind === 'text' ? raw : kind === 'boolean' ? raw === 'true' : Number(raw);
+			rules.push({field, operator, value});
+		}
+		setBuilderBusy(true);
+		builderStatus.textContent = '';
+		try {
+			const id = presetFor(editKey)?.id;
+			const response = await sendAPI(id ? 'PUT' : 'POST', `/library/filters${id ? `/${id}` : ''}`,
+				api_key, {}, {name, rules});
+			if (!response) return;
+			const {result} = await response.json();
+			if (browserFilters.has(editKey)) removeBrowserPreset(editKey);
+			savedFilters = savedFilters.filter(filter => filter.id !== result.id);
+			savedFilters.push(result);
+			showSavedFilters(String(result.id));
+			selectPreset(String(result.id));
+			filterBuilder.close();
+			filterEditor.close();
+			report('Filter saved to the library.');
+		} catch (error) {
+			const body = await error.json?.().catch(() => null);
+			builderStatus.textContent = body?.result?.value === 'A filter with this name already exists' ? body.result.value
+				: 'Could not save the filter. Check the conditions and try again.';
+		} finally {
+			setBuilderBusy(false);
+			showSavedFilters();
+		}
 	};
 
 	selection.button.onclick = selection.cancel.onclick = () => {
@@ -557,16 +808,16 @@ pageApiKey
 	library_els.mass_edit.bar.querySelectorAll('.action-divider > button[data-action]').forEach(
 		b => b.onclick = e => runAction(api_key, e.target.dataset.action)
 	);
-	library_els.mass_edit.bar.querySelector('button[data-action="delete"]').onclick =
-		e => runAction(
-			api_key,
-			e.target.dataset.action,
-			{
-				'delete_folder': document.querySelector(
-					'select[name="delete_folder"]'
-				).value === "true"
-			}
-		);
+	const confirmDelete = () => {
+		const count = selectedIds().length;
+		const delete_folder = document.querySelector('#delete-folder-input').value === 'true';
+		if (!ready || !count) return;
+		const scope = delete_folder ? 'Also permanently delete their folders and files from disk.' : 'Keep their folders and files on disk.';
+		if (window.confirm(`Remove ${count} selected series from Kapowarr? ${scope}`))
+			runAction(api_key, 'delete', {delete_folder});
+	};
+	deleteSelectedSeries.onclick = confirmDelete;
+	library_els.mass_edit.bar.querySelector('button[data-action="delete"]').onclick = confirmDelete;
 	library_els.mass_edit.bar.querySelector('button[data-action="root_folder"]').onclick =
 		e => runAction(
 			api_key,

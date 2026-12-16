@@ -2,7 +2,7 @@
 {% from "base.html" import icon_button, page_turner %}
 {% block title %}Wanted — Missing{% endblock %}
 {% block css %}
-	<link rel="stylesheet" href="{{ url_for('static', filename='css/history.css') }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/wanted_missing.css') }}">
 {% endblock %}
 {% block js %}
 	<script src="{{ url_for('static', filename='js/wanted_missing.js') }}" defer></script>
@@ -12,15 +12,30 @@
 	<section class="tool-bar-container" aria-label="Tool bar">
 		<div class="tool-bar">
 			{{ icon_button("refresh-missing", "Refresh missing issues", "refresh.svg", "Refresh") }}
+			<button type="button" id="recently-released" aria-pressed="false" title="Show issues released in the last 30 days">
+				<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+					<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
+				</svg>
+				<div><p>Recently released</p></div>
+			</button>
 		</div>
 	</section>
-	<div class="main-window">
+	<div class="main-window wanted-page">
 		<h1>Missing issues</h1>
+		<p>Released, monitored issues without a linked file. Recently released limits the list to the last 30 days.</p>
+		<form id="missing-filters" role="search" aria-label="Search missing issues">
+			<label for="missing-search">Search by series or issue</label>
+			<div>
+				<input id="missing-search" type="search" maxlength="300" placeholder="Series title or #issue" disabled>
+				<button type="submit" class="theme-control" disabled>Search</button>
+				<button type="button" id="reset-missing-search" class="theme-control" disabled>Reset search</button>
+			</div>
+		</form>
 		{{ page_turner() }}
 		<p id="missing-status" role="status">Loading missing issues…</p>
 		<div class="table-container">
 			<table aria-label="Missing issues">
-				<thead><tr><th>Series</th><th>Issue</th><th>Released</th><th>Action</th></tr></thead>
+				<thead><tr><th scope="col">Series / issue</th><th scope="col" aria-sort="descending">Released / action</th></tr></thead>
 				<tbody id="missing-issues"></tbody>
 			</table>
 		</div>

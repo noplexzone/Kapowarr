@@ -35,6 +35,11 @@ class Constants:
     HOSTING_THREADS = 10
     "Amount of threads for the webserver"
 
+    COMIC_UPLOAD_MAX_FILES = 100
+    COMIC_UPLOAD_MAX_GIB = 2
+    COMIC_UPLOAD_MAX_BYTES = COMIC_UPLOAD_MAX_GIB * 1024**3
+    COMIC_UPLOAD_REQUEST_BYTES = COMIC_UPLOAD_MAX_BYTES + 1024**2  # Multipart overhead.
+
     HOSTING_REVERT_TIME = 60.0 # seconds
     """
     Seconds to wait after restarting from hosting changes
@@ -127,7 +132,7 @@ class Constants:
     FS_API_BASE = "/v1"
     "The base endpoint of the FlareSolverr API"
 
-    FS_RESOLVE_TIMEOUT = 300 # seconds
+    FS_RESOLVE_TIMEOUT = 30 # seconds
     "Timeout for FlareSolverr to solve the challenge"
 
     MAX_CONCURRENT_FS_SESSIONS = 2
@@ -259,6 +264,7 @@ class WebSocketEventType(BaseEnum):
     TASK_ADDED = "task_added"
     TASK_STATUS = "task_status"
     TASK_ENDED = "task_ended"
+    SEARCH_PROGRESS = "search_progress"
 
     QUEUE_ADDED = "queue_added"
     "A download is added to the queue"
@@ -427,7 +433,7 @@ class LibrarySorting(BaseEnum):
     VOLUME_NUMBER = "volume_number, title, year"
     RECENTLY_ADDED = "id DESC, title, year, volume_number"
     PUBLISHER = "publisher, title, year, volume_number"
-    WANTED = ("missing_issues = 0, "
+    WANTED = ("issue_count_monitored = issues_downloaded_monitored, "
               "title, year, volume_number")
     RECENTLY_RELEASED = ("(SELECT MAX(date) FROM vol_issues) DESC, "
                          "title, year, volume_number")
@@ -442,7 +448,7 @@ class LibraryFilter(BaseEnum):
     `WHERE ...` SQL statement
     """
 
-    WANTED = "WHERE missing_issues > 0"
+    WANTED = "WHERE issue_count_monitored > issues_downloaded_monitored"
     MONITORED = "WHERE monitored = 1"
     UNMONITORED = "WHERE monitored = 0"
 
@@ -464,6 +470,8 @@ class BlocklistReasonID(BaseEnum):
     LINK_BROKEN = 1
     NO_WORKING_LINKS = 3
     ADDED_BY_USER = 4
+    CORRUPT_ARCHIVE = 5
+    DOWNLOAD_FAILED = 6
 
 
 class BlocklistReason(BaseEnum):
@@ -472,6 +480,8 @@ class BlocklistReason(BaseEnum):
     LINK_BROKEN = "link_broken"
     NO_WORKING_LINKS = "no_working_links"
     ADDED_BY_USER = "added_by_user"
+    CORRUPT_ARCHIVE = "corrupt_archive"
+    DOWNLOAD_FAILED = "download_failed"
 
 
 class BrokenClientReason(BaseEnum):
@@ -500,6 +510,7 @@ class EnqueuingDownloadFailureReason(BaseEnum):
     NO_MATCHES = "no_matches"
     NO_WORKING_LINKS = "no_working_links"
     ONLY_RATE_LIMITED_LINKS = "only_rate_limited_links"
+    PROVIDER_UNAVAILABLE = "provider_unavailable"
 
     # Any download link, whether webpage or direct link.
     LINK_BROKEN = "link_broken"
@@ -751,6 +762,8 @@ class MatchedSearchResultData(
     total=False
 ):
     _issue_number: Union[float, Tuple[float, float]]
+    download_type: int
+    quality_score: int
 
 
 class IssueMetadata(TypedDict):
@@ -778,6 +791,10 @@ class VolumeMetadata(TypedDict):
     translated: bool
     already_added: Union[int, None]
     issues: Union[List[IssueMetadata], None]
+
+
+class VolumeSearchMetadata(VolumeMetadata):
+    is_tpb: bool
 
 
 class CVFileMapping(TypedDict):
@@ -994,6 +1011,7 @@ class QueryKeys:
 class QueryResult:
     results: List[SearchResultData]
     next_page_available: bool
+    failed: bool = False
 
 
 @dataclass

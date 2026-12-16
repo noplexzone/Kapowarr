@@ -76,3 +76,42 @@ class LibraryFiltersTest(TestCase):
             self.assertEqual(client.delete(path, query_string=auth).status_code, 404)
             self.assertEqual(client.put(path, json=preset, query_string=auth).status_code, 404)
             self.assertEqual(client.get(route, query_string=auth).json['result'], [])
+
+    def test_typed_rules_validate_persist_and_do_not_follow_reused_roots(self):
+        route = '/api/library/filters'
+        with TemporaryDirectory() as temp, patch.object(Singleton, '_instances', {}), \
+                patch.object(DBConnection, 'default_file', str(Path(temp) / 'test.db')):
+            app = Server().app
+            with app.app_context():
+                setup_db()
+                auth = {'api_key': Settings().sv.api_key}
+                get_db().execute("INSERT INTO root_folders VALUES (1, '/original/')")
+                commit()
+            client = app.test_client()
+            rules = [{'field': 'publisher', 'operator': 'contains', 'value': ' Marvel '},
+                     {'field': 'year', 'operator': 'gte', 'value': 1974},
+                     {'field': 'monitored', 'operator': 'ne', 'value': False},
+                     {'field': 'root_folder', 'operator': 'ne', 'value': 1}]
+            response = client.post(route, json={'name': 'Reading', 'rules': rules}, query_string=auth)
+            self.assertEqual(response.status_code, 201, response.json)
+            saved = response.json['result']
+            expected = [{**rules[0], 'value': 'Marvel'}, *rules[1:]]
+            self.assertEqual(saved['rules'], expected)
+            path = f"{route}/{saved['id']}"
+            for field, op, value in [('__proto__', 'eq', 3), ('year', 'contains', 2020), ('year', 'eq', True),
+                                     ('monitored', 'eq', 1), ('root_folder', 'eq', 999), ('title', 'contains', ' ')]:
+                with self.subTest(field=field, operator=op, value=value):
+                    invalid = {'name': 'Reading', 'rules': [{'field': field, 'operator': op, 'value': value}]}
+                    self.assertEqual(client.put(path, json=invalid, query_string=auth).status_code, 400)
+            with app.app_context():
+                setup_db()
+            self.assertEqual(app.test_client().get(route, query_string=auth).json['result'], [saved])
+            with closing(connect(DBConnection.default_file)) as disk, disk:
+                disk.execute('DELETE FROM root_folders WHERE id=1')
+                disk.execute("INSERT INTO root_folders VALUES (1, '/replacement/')")
+            orphan, = client.get(route, query_string=auth).json['result']
+            self.assertEqual(orphan['rules'], [*expected[:-1], {**expected[-1], 'value': -1}])
+            self.assertEqual(client.put(path, json={'name': 'Repaired', 'rules': expected}, query_string=auth).status_code, 200)
+            self.assertEqual(client.delete(path, query_string=auth).status_code, 200)
+            with closing(connect(DBConnection.default_file)) as disk:
+                self.assertEqual(disk.execute('SELECT count(*) FROM library_filter_rules').fetchone(), (0,))

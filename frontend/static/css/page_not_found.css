@@ -4,7 +4,7 @@ body {
 }
 
 h1 {
-	color: var(--accent-color);
+	color: var(--accent-text-color);
 	text-align: center;
 	font-size: min(12vw, 5rem);
 }

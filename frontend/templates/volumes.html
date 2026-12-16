@@ -2,6 +2,7 @@
 {% from "base.html" import icon_button %}
 {% block title %}Volumes{% endblock %}
 {% block css %}
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/poster_cards.css') }}">
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/volumes.css') }}">
 {% endblock %}
 {% block js %}
@@ -9,6 +10,7 @@
 {% endblock %}
 
 {% block pre_build_els %}
+	<div class="library-poster">
 	<a href="" class="list-entry" aria-label="">
 		<img class="list-img" src="" alt="" loading="lazy">
 		<div class="list-prog-container">
@@ -19,7 +21,10 @@
 		<p class="list-volume"></p>
 		<p class="list-monitored">Monitored</p>
 		<p class="list-unmonitored">Unmonitored</p>
+		<p class="list-profile" hidden></p>
 	</a>
+	<button type="button" class="poster-search" title="Auto Search"><img src="{{url_base}}/static/img/search.svg" alt=""></button>
+	</div>
 {% endblock %}
 
 {% block pre_build_rows %}
@@ -57,11 +62,21 @@
 	</form>
 {% endblock %}
 
+{% macro library_menu(label, icon, id) %}
+	<details class="library-menu" id="{{ id }}" name="library-toolbar">
+		<summary class="library-tool">
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ icon }}"/></svg>
+			<span>{{ label }}</span>
+		</summary>
+		<div class="library-menu-panel">{{ caller() }}</div>
+	</details>
+{% endmacro %}
+
 {% block main %}
 <main>
 	<input type="checkbox" id="massedit-toggle" class="hidden">
-	<section class="tool-bar-container" aria-label="Tool bar">
-		<div class="tool-bar">
+	<section class="tool-bar-container library-toolbar" aria-label="Library toolbar">
+		<div class="library-tools library-actions icon-text-color">
 			{{ icon_button(
 				"updateall-button",
 				"Trigger a 'refresh and scan' for all volumes",
@@ -74,10 +89,34 @@
 				"edit.svg",
 				"Select Series"
 			) }}
+			{{ icon_button('delete-selected-series', 'Delete selected series', 'delete.svg', 'Delete Selected') }}
 		</div>
-		<div class="tool-bar">
+		<div class="library-tools library-display">
+			{% call library_menu('View', 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z', 'library-view-menu') %}
+				<div data-choices="view-button" role="group" aria-label="View"></div>
+			{% endcall %}
+			{% call library_menu('Sort', 'M8 20V4m-4 4 4-4 4 4m4-4v16m-4-4 4 4 4-4', 'library-sort-menu') %}
+				<div data-choices="sort-button" role="group" aria-label="Sort by"></div>
+				<div data-choices="sort-direction" role="group" aria-label="Sort direction"></div>
+			{% endcall %}
+			{% call library_menu('Filter', 'M3 4h18l-7 8v6l-4 2v-8z', 'library-filter-menu') %}
+				<div data-choices="filter-button" role="group" aria-label="Built-in filters"></div>
+				<div data-choices="saved-filter" role="group" aria-label="Saved filters"></div>
+				<div><button type="button" id="edit-library-filters" aria-controls="library-filter-options">Custom filters…</button></div>
+			{% endcall %}
+			{% call library_menu('Options', 'M4 6h16 M4 12h16 M4 18h16 M8 4v4 M15 10v4 M10 16v4', 'library-options-menu') %}
+				<form id="library-poster-options" aria-label="Poster options">
+					<label>Poster size <select name="size"><option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option></select></label>
+					<label><input type="checkbox" name="progress"> Detailed progress bar</label>
+					<label><input type="checkbox" name="monitored"> Show monitored</label>
+					<label><input type="checkbox" name="profile"> Show profile</label>
+					<label><input type="checkbox" name="search"> Show search button on hover</label>
+				</form>
+			{% endcall %}
+		</div>
+		<div hidden>
 			<select id="filter-button" aria-label="Apply a filter">
-				<option value="">No Filter</option>
+				<option value="">All</option>
 				<option value="wanted">Wanted</option>
 				<option value="monitored">Monitored</option>
 				<option value="unmonitored">Unmonitored</option>
@@ -106,19 +145,31 @@
 			</select>
 		</div>
 	</section>
-	<details id="library-filter-options">
-		<summary>Custom filters</summary>
-		<form id="library-filter-form">
-			<label>Publisher <input name="publisher" type="text" maxlength="255"></label>
-			<label>Year <input name="year" type="number" min="1" max="9999"></label>
-			<label>Root folder <select name="root"><option value="">Any</option></select></label>
-			<label><input name="missing" type="checkbox"> Missing issues</label>
-			<button type="submit">Apply</button>
-			<label>Filter name <input name="name" type="text" maxlength="60"></label>
-			<button type="submit" value="save" disabled>Save filter</button>
-			<button id="delete-saved-filter" type="button" disabled>Delete saved filter</button>
+	<dialog id="library-filter-options" class="library-filter-dialog" aria-labelledby="library-filter-manager-title">
+		<header><h2 id="library-filter-manager-title">Custom Filters</h2></header>
+		<div class="library-filter-body">
+			<p id="library-filter-manager-status" role="status"></p>
+			<ul id="library-filter-list"></ul>
+			<button type="button" id="add-library-filter">Add Custom Filter</button>
+		</div>
+		<footer><form method="dialog"><button>Close</button></form></footer>
+	</dialog>
+	<dialog id="library-filter-builder" class="library-filter-dialog" aria-labelledby="library-filter-builder-title">
+		<form id="library-filter-form" data-schema='{{ {"fields": filter_fields, "operators": filter_operators, "limit": filter_limit}|tojson }}'>
+			<header><h2 id="library-filter-builder-title">Custom Filter</h2></header>
+			<div class="library-filter-body">
+				<label class="library-filter-label">Label <input name="name" type="text" maxlength="60" required></label>
+				<h3>Filters</h3>
+				<p>All conditions must match.</p>
+				<div id="library-filter-rules"></div>
+				<p id="library-filter-builder-status" role="status"></p>
+			</div>
+			<footer>
+				<button type="button" id="cancel-library-filter">Cancel</button>
+				<button type="submit" id="save-library-filter">Save</button>
+			</footer>
 		</form>
-	</details>
+	</dialog>
 	<p id="library-action-status" role="status" class="hidden"></p>
 	<div id="loading-library" class="loading-screen">
 		<h2>Loading...</h2>

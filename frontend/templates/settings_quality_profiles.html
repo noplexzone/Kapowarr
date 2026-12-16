@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Profiles{% endblock %}
+{% block css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/settings_dialog.css') }}"><link rel="stylesheet" href="{{ url_for('static', filename='css/quality_profiles.css') }}">{% endblock %}
+{% block js %}<script defer src="{{ url_for('static', filename='js/settings_quality_profiles.js') }}"></script>{% endblock %}
+{% block main %}
+<main><div class="main-window quality-profiles">
+	<h1>Profiles</h1>
+	<p>Edit the default profile for the whole library, or create a profile and assign it in a volume’s Edit dialog.</p>
+	<div class="quality-grid" id="profile-cards" aria-label="Profiles">
+		<button type="button" class="quality-card quality-add-card" id="new-profile" disabled><span aria-hidden="true">+</span> Add Profile</button>
+	</div>
+	<p id="profile-status" role="status">Loading profiles…</p>
+	<dialog id="profile-dialog" class="settings-dialog" aria-labelledby="profile-title">
+	<h2 id="profile-title">Profile</h2>
+	<form id="profile-editor">
+		<fieldset id="profile-fields">
+			<label class="profile-name">Name <input name="name" required maxlength="80"></label>
+			<div class="profile-columns">
+				<section aria-labelledby="profile-rules-title">
+					<h3 id="profile-rules-title">Custom Formats</h3>
+					<p>Each matching format adds its score. Title matches ignore case, and negative scores make a release less desirable.</p>
+					<div class="profile-rule-head" aria-hidden="true"><span>Title text</span><span>Score</span></div>
+					<div id="profile-rules"></div>
+					<button type="button" id="add-profile-rule">+ Add Custom Format</button>
+				</section>
+				<section aria-labelledby="profile-downloaders-title">
+					<h3 id="profile-downloaders-title">Downloader order</h3>
+					<p>Drag to reorder. The top downloader is tried first; the other remains a fallback.</p>
+					<ol id="profile-downloaders" aria-labelledby="profile-downloaders-title"></ol>
+					<p id="profile-order-status" role="status"></p>
+				</section>
+			</div>
+			<p id="profile-edit-status" role="status"></p>
+			<div class="dialog-actions">
+				<button type="button" id="delete-profile">Delete profile</button>
+				<button type="button" id="cancel-profile">Cancel</button>
+				<button type="submit">Save profile</button>
+			</div>
+		</fieldset>
+	</form>
+	</dialog>
+	<template id="profile-rule-template">
+		<div class="quality-rule">
+			<input class="rule-text" aria-label="Title text" required maxlength="160" placeholder="[Digital]">
+			<input class="rule-points" aria-label="Score" required type="number" min="-1000" max="1000" value="0">
+			<button type="button" class="remove-rule" aria-label="Remove custom format" title="Remove custom format">×</button>
+			<small class="legacy-rule" hidden>Legacy custom format: matches the indexer name, not the title.</small>
+		</div>
+	</template>
+</div></main>
+{% endblock %}

@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Release Calendar{% endblock %}
+{% block css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/release_calendar.css') }}">{% endblock %}
+{% block js %}<script defer src="{{ url_for('static', filename='js/release_calendar.js') }}"></script>{% endblock %}
+{% block main %}
+<main><div class="main-window release-calendar">
+	<h1>Release Calendar</h1>
+	<div class="calendar-controls" role="group" aria-label="Calendar controls">
+		<div class="calendar-navigation" role="group" aria-label="Navigate dates">
+			<button type="button" class="theme-control" id="calendar-prev" aria-label="Previous period">‹</button>
+			<button type="button" class="theme-control" id="calendar-next" aria-label="Next period">›</button>
+			<button type="button" class="theme-control" id="calendar-today">Today</button>
+		</div>
+		<h2 id="calendar-period" aria-live="polite"></h2>
+		<div class="calendar-options">
+			<select id="calendar-view" class="theme-control" aria-label="Calendar view"><option value="month">Month</option><option value="week">Week</option><option value="agenda">Agenda</option></select>
+			<label><input type="checkbox" id="calendar-monitored" checked> Monitored only</label>
+		</div>
+	</div>
+	<div class="calendar-key">
+		<div class="calendar-summary" role="group" aria-label="Filter releases by status on displayed dates">
+		<button type="button" class="theme-control" data-filter="all" aria-pressed="true" disabled>All <span></span></button>
+		<button type="button" class="theme-control" data-filter="upcoming" aria-pressed="false" disabled>Upcoming <span></span></button>
+		<button type="button" class="theme-control" data-filter="missing" aria-pressed="false" disabled>Missing <span></span></button>
+		<button type="button" class="theme-control" data-filter="downloaded" aria-pressed="false" disabled>Downloaded <span></span></button>
+		<button type="button" class="theme-control" data-filter="unmonitored" aria-pressed="false" disabled>Unmonitored <span></span></button>
+	</div>
+		<p id="calendar-date-source">Dates come from your library metadata.</p>
+	</div>
+	<p id="calendar-status" role="status">Loading calendar…</p>
+	<div id="calendar-days" aria-labelledby="calendar-period"></div>
+</div></main>
+{% endblock %}

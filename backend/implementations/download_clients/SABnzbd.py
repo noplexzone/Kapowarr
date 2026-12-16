@@ -1,4 +1,4 @@
-"""An acknowledged SABnzbd job tracked by Kapowarr, without import or cleanup."""
+"""Track an acknowledged SABnzbd job; completed imports have their own handler."""
 from threading import Event
 from typing import Any, Dict, Optional, Tuple, Union
 

@@ -6,22 +6,33 @@ from typing import Any
 
 from flask import Blueprint, redirect, render_template, request, send_file
 
+from backend.base.definitions import Constants
+from backend.implementations.library_filters import FIELDS, MAX_RULES, OPERATORS
 from backend.internals.server import Server
 
 ui = Blueprint('ui', __name__)
 methods = ['GET']
-ALLOWED_THEMES = ["", "dark-mode"]
+THEMES = {
+    'light': 'Light',
+    'dark': 'Dark',
+    'spider-man': 'Spider-Man',
+    'invincible': 'Invincible',
+    'hulk': 'Hulk',
+}
 
 
 def render(filename: str, **kwargs: Any) -> str:
-    theme = ''
-    if "theme" in request.cookies and request.cookies["theme"] in ALLOWED_THEMES:
-        theme = request.cookies["theme"]
+    theme = request.cookies.get('theme', 'light')
+    if theme == 'dark-mode':
+        theme = 'dark'
+    if theme not in THEMES:
+        theme = 'light'
 
     return render_template(
         filename,
         url_base=Server.url_base,
         theme=theme,
+        themes=THEMES,
         **kwargs
     )
 
@@ -63,7 +74,7 @@ def ui_login():
 
 @ui.route('/', methods=methods)
 def ui_volumes():
-    return render('volumes.html')
+    return render('volumes.html', filter_fields=FIELDS, filter_operators=OPERATORS, filter_limit=MAX_RULES)
 
 
 @ui.route('/add', methods=methods)
@@ -71,20 +82,43 @@ def ui_add_volume():
     return render('add_volume.html')
 
 
+@ui.route('/discover', methods=methods)
+def ui_discover():
+    return render('discover.html')
+
+
 @ui.route('/library-import', methods=methods)
 def ui_library_import():
     return render('library_import.html')
 
 
+@ui.route('/library-health', methods=methods)
+def ui_library_health():
+    return render('library_health.html')
+
+
 @ui.route('/volumes/<id>', methods=methods)
 @ui.route('/volumes/<id>/manual-search/<int:issue_id>', methods=methods)
 def ui_view_volume(id, issue_id=None):
-    return render('view_volume.html', volume_id=id, search_issue_id=issue_id)
+    return render('view_volume.html', volume_id=id, search_issue_id=issue_id,
+                  upload_max_files=Constants.COMIC_UPLOAD_MAX_FILES,
+                  upload_max_bytes=Constants.COMIC_UPLOAD_MAX_BYTES,
+                  upload_max_gib=Constants.COMIC_UPLOAD_MAX_GIB)
 
 
 @ui.route('/wanted/missing', methods=methods)
 def ui_missing_issues():
     return render('wanted_missing.html')
+
+
+@ui.route('/calendar', methods=methods)
+def ui_calendar():
+    return render('release_calendar.html')
+
+
+@ui.route('/settings/qualityprofiles', methods=methods)
+def ui_quality_profiles():
+    return render('settings_quality_profiles.html')
 
 
 @ui.route('/activity/queue', methods=methods)

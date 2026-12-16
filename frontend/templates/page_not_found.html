@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="{{ theme }}"{% if theme != 'light' %} class="dark-mode"{% endif %}>
 <head>
 	<meta charset="UTF-8">
 	<meta http-equiv="X-UA-Compatible" content="IE=edge">
@@ -10,10 +10,7 @@
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/general.css') }}">
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/page_not_found.css') }}">
 
-	<script>
-		if (JSON.parse(localStorage.getItem('kapowarr') || {'theme': 'light'})['theme'] === 'dark')
-			document.querySelector(':root').classList.add('dark-mode');
-	</script>
+	<script src="{{ url_for('static', filename='js/theme.js') }}" defer></script>
 
 	<title>Not found - Kapowarr</title>
 </head>

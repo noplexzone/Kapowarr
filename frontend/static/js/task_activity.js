@@ -7,7 +7,7 @@
 	const count = byId('task-activity-count'), status = byId('task-activity-status');
 	const inline = byId('volume-auto-search-status');
 	const currentVolume = Number(document.querySelector('main[data-volume-id]')?.dataset.volumeId);
-	let key, pending, timer, revision = 0, historyRevision = 0, summaryTimer, summary = '';
+	let key, historyRevision = 0, summaryTimer, summary = '';
 	let tasks = [], tasksKnown = false, metadata = null, metadataKnown = false, history = null, historyView = false;
 	let tasksUnavailable = false, metadataUnavailable = false, historyUnavailable = false;
 	const recent = 12;
@@ -83,36 +83,13 @@
 			historyUnavailable = false;
 		}).catch(() => { if (expected === historyRevision) historyUnavailable = true; }).finally(render);
 	}
-	async function refresh() {
-		if (!key || document.hidden) return;
-		if (pending) return;
-		const expected = revision;
-		clearTimeout(timer);
-		pending = true;
-		try {
-			const [queue, run] = await Promise.allSettled([
-				fetchAPI('/system/tasks', key), fetchAPI('/library-health/metadata-progress', key)
-			]);
-			if (expected !== revision) return;
-			tasksUnavailable = queue.status !== 'fulfilled';
-			metadataUnavailable = run.status !== 'fulfilled';
-			if (!tasksUnavailable) { tasks = queue.value.result; tasksKnown = true; }
-			if (!metadataUnavailable) { metadata = run.value.result; metadataKnown = true; }
-			render();
-		} finally {
-			pending = false;
-			const fast = dialog.open || tasks.length || metadataActive();
-			timer = setTimeout(refresh, expected !== revision ? 0 : fast ? 2500 : 15000);
-		}
-	}
-	function invalidate() { ++revision; refresh(); }
 	function select(showHistory) {
 		historyView = showHistory;
 		activeButton.setAttribute('aria-pressed', !showHistory);
 		historyButton.setAttribute('aria-pressed', showHistory);
 		render();
 		if (showHistory) refreshHistory();
-		refresh();
+		taskState.refresh();
 	}
 	trigger.onclick = () => { dialog.showModal(); select(false); };
 	const isBackdrop = event => {
@@ -131,18 +108,23 @@
 	activeButton.onclick = () => select(false);
 	historyButton.onclick = () => select(true);
 	list.addEventListener('focusout', () => requestAnimationFrame(render));
-	document.addEventListener('visibilitychange', refresh);
-	window.addEventListener('metadata-run-submitted', invalidate);
+	taskState.tasks.subscribe(({value, unavailable}) => {
+		tasksUnavailable = unavailable;
+		if (!unavailable && value !== undefined) { tasks = value; tasksKnown = true; }
+		render();
+	});
+	taskState.metadata.subscribe(({value, unavailable}) => {
+		metadataUnavailable = unavailable;
+		if (!unavailable && value !== undefined) { metadata = value; metadataKnown = true; }
+		render();
+	});
 	pageApiKey.then(apiKey => {
 		if (!apiKey) return;
 		key = apiKey;
 		trigger.hidden = false;
-		socket?.on('connect', invalidate);
 		socket?.on('task_added', task => {
 			if (isLocalSearch(task)) { clearTimeout(summaryTimer); summary = ''; }
-			invalidate();
 		});
-		socket?.on('task_status', refresh);
 		socket?.on('task_ended', task => {
 			if (isLocalSearch(task)) {
 				tasks = tasks.filter(t => !(t.action === task.action && t.volume_id === task.volume_id && t.issue_id === task.issue_id));
@@ -152,8 +134,6 @@
 				render();
 			}
 			if (dialog.open && historyView) refreshHistory();
-			invalidate();
 		});
-		refresh();
 	});
 })();

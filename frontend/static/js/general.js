@@ -101,6 +101,7 @@ const images = {
 // Tasks
 //
 const task_to_button = {};
+let activeTaskKeys = new Set();
 function mapButtons(id) {
 	if (window.location.pathname === (url_base + '/')) {
 		task_to_button['update_all'] = {
@@ -153,6 +154,7 @@ function mapButtons(id) {
 			};
 		});
 	};
+	applyTaskButtons();
 };
 
 function buildTaskString(task) {
@@ -169,9 +171,9 @@ function buildTaskString(task) {
 
 function spinButton(task_string) {
 	const button_info = task_to_button[task_string];
-	const icon = button_info.button.querySelector('img');
+	const icon = button_info.button?.querySelector('img');
 
-	if (icon.src === button_info.loading_icon)
+	if (!icon || icon.getAttribute('src') === button_info.loading_icon)
 		return;
 
 	icon.src = button_info.loading_icon;
@@ -180,45 +182,30 @@ function spinButton(task_string) {
 
 function unspinButton(task_string) {
 	const button_info = task_to_button[task_string];
-	const icon = button_info.button.querySelector('img');
+	const icon = button_info.button?.querySelector('img');
 
-	if (icon.src === button_info.icon)
+	if (!icon || icon.getAttribute('src') !== button_info.loading_icon)
 		return;
 
 	icon.src = button_info.icon;
 	icon.classList.remove('spinning');
 };
 
-function fillTaskQueue(api_key) {
-	fetch(`${url_base}/api/system/tasks`, {
-		'headers': {'X-Api-Key': api_key},
-		'priority': 'low'
-	})
-	.then(response => {
-		if (!response.ok) return Promise.reject(response.status);
-		return response.json();
-	})
-	.then(json => {
+function applyTaskButtons() {
+	for (const key of Object.keys(task_to_button))
+		(activeTaskKeys.has(key) ? spinButton : unspinButton)(key);
+}
 
-		json.result.forEach(task => {
-			const task_string = buildTaskString(task);
-			if (task_string in task_to_button)
-				spinButton(task_string);
-		});
-	})
-	.catch(e => {
-		if (e === 401) {
-			setLocalStorage({api_key: null})
-			window.location.href =
-				`${url_base}/login?redirect=${window.location.pathname}`;
-		}
-	});
-};
+function reconcileTaskButtons(tasks) {
+	activeTaskKeys = new Set(tasks.map(buildTaskString));
+	applyTaskButtons();
+}
 
 function handleTaskAdded(data) {
 	const task_string = buildTaskString(data);
 	if (task_string in task_to_button)
 		spinButton(task_string);
+	activeTaskKeys.add(task_string);
 };
 
 function handleTaskRemoved(data) {
@@ -226,6 +213,7 @@ function handleTaskRemoved(data) {
 	const task_string = buildTaskString(data);
 	if (task_string in task_to_button)
 		unspinButton(task_string);
+	activeTaskKeys.delete(task_string);
 };
 
 function updateBadge(count) {
@@ -399,7 +387,6 @@ let socket;
 const pageApiKey = usingApiKey()
 .then(api_key => {
 	if (!api_key) return api_key;
-	setTimeout(() => fillTaskQueue(api_key), 200);
 	if (typeof io === 'function') socket = connectToWebSocket(api_key);
 	initStatusBadge(api_key);
 	initActivityBadge(api_key);

@@ -169,17 +169,22 @@ function clearHistory(api_key) {
 function refreshPage(apiKey) {
 	fillPlanning(apiKey);
 	fillHistory(apiKey);
-	fetchAPI('/system/tasks', apiKey).then(data => {
-		if (!data) return;
-		const running = data.result.filter(task => task.running).length;
-		taskStatus.textContent = `${running} running · ${data.result.length - running} queued. Open Activity for live progress.`;
-	}).catch(() => { taskStatus.textContent = 'Could not load active tasks.'; });
+	taskState.tasks.refresh(true);
 }
+
+taskState.tasks.subscribe(({value, unavailable}) => {
+	if (value === undefined) {
+		taskStatus.textContent = unavailable ? 'Could not load active tasks.' : 'Loading active tasks…';
+		return;
+	}
+	const running = value.filter(task => task.running).length;
+	const summary = `${running} running · ${value.length - running} queued.`;
+	taskStatus.textContent = unavailable ? `${summary} Showing last known data.` : `${summary} Open Activity for live progress.`;
+});
 
 // code run on load
 
-usingApiKey()
-.then(api_key => {
+pageApiKey.then(api_key => {
 	if (!api_key) return;
 	refreshPage(api_key);
 	TaskEls.buttons.refresh.onclick = () => refreshPage(api_key);

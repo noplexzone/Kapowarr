@@ -89,7 +89,7 @@ def smoke(origin, ws):
         browser.close()
 
 
-if __name__ == '__main__':
+def run_fixture(exercise):
     with TemporaryDirectory(prefix='kapowarr-shell-') as temp, patch.object(Singleton, '_instances', {}), \
             patch.object(DBConnection, 'default_file', str(Path(temp) / 'test.db')), \
             patch.object(Server, 'url_base', '/qa'):
@@ -101,8 +101,12 @@ if __name__ == '__main__':
             worker = Thread(target=server.serve_forever)
             worker.start()
             try:
-                smoke(f'http://127.0.0.1:{server.server_port}', WebSocket())
+                exercise(f'http://127.0.0.1:{server.server_port}', WebSocket())
             finally:
                 server.shutdown()
                 worker.join()
+
+
+if __name__ == '__main__':
+    run_fixture(smoke)
     print('Shared shell Chromium smoke passed: no external requests, real Socket.IO event, HTTP fallback, and keyboard navigation.')

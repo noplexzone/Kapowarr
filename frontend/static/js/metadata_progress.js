@@ -1,19 +1,13 @@
 (() => {
-	const link = document.querySelector('#metadata-progress-link');
-	if (!link) return;
 	const field = name => document.getElementById(`health-metadata-${name}`);
 	const panel = field('run');
+	if (!panel) return;
 	const fmt = n => n.toLocaleString();
 	const labels = {queued: 'Queued', running: 'Running', interrupted: 'Needs attention', cancelled: 'Cancelled'};
-	let timer, inFlight = false, refreshPending = false, key;
 	function show(run) {
-		const active = run && ['queued', 'running'].includes(run.state);
 		const issues = run && (run.skipped || run.failed || run.held);
 		const state = run && (labels[run.state] || (issues ? 'Completed with exceptions' : 'Complete'));
-		const percent = run ? (100 * run.processed / run.total).toFixed(1) : '';
-		link.hidden = !run || !(active || run.state === 'interrupted' || issues);
-		if (!link.hidden) link.textContent = `Metadata tagging · ${percent}%` + (active ? '' : ` · ${state}`);
-		if (!panel) return;
+		const percent = run ? (run.total ? 100 * run.processed / run.total : 0).toFixed(1) : '';
 		panel.hidden = !run;
 		if (!run) return;
 		if (field('state').textContent !== state) field('state').textContent = state;
@@ -39,30 +33,14 @@
 			return line;
 		}));
 	}
-	async function refresh() {
-		if (!key) return;
-		if (inFlight) { refreshPending = true; return; }
-		clearTimeout(timer);
-		inFlight = true;
-		let delay = 15000;
-		try {
-			const response = await fetchAPI('/library-health/metadata-progress', key, panel ? {details: 1} : {});
-			const run = response?.result;
-			show(run);
-			if (run && ['queued', 'running'].includes(run.state)) delay = 2500;
-		} catch {
-			if (panel && !panel.hidden) {
+	taskState.metadata.subscribe(({value, unavailable}) => {
+		if (unavailable) {
+			if (!panel.hidden) {
 				field('note').hidden = false;
 				field('note').textContent = 'Could not update progress. Displaying the last known result.';
 			}
-		} finally {
-			inFlight = false;
-			const followUp = refreshPending;
-			refreshPending = false;
-			timer = setTimeout(refresh, followUp ? 0 : delay);
+			return;
 		}
-	}
-	window.addEventListener('metadata-run-submitted', refresh);
-	document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-	pageApiKey.then(value => { key = value; refresh(); });
+		if (value !== undefined) show(value);
+	});
 })();

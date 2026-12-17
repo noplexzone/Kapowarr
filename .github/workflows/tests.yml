@@ -46,6 +46,7 @@ jobs:
           python -m playwright install --with-deps chromium
           python -m qa.shared_shell_browser
           python -m qa.library_pagination_browser
+          python -m qa.task_state_browser
 
   container:
     runs-on: ubuntu-latest

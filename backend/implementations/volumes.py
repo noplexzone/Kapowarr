@@ -39,6 +39,7 @@ from backend.base.logging import LOGGER
 from backend.implementations.comicvine import ComicVine
 from backend.implementations.file_matching import scan_files
 from backend.implementations.file_processing import mass_process_files
+from backend.implementations.library_filters import library_rule_predicates
 from backend.implementations.matching import match_title
 from backend.implementations.root_folders import RootFolders
 from backend.internals.db import commit, get_db
@@ -912,6 +913,8 @@ MISSING_PAGE_SIZE = 50
 
 
 class Library:
+    PAGE_SIZE = 50
+
     @staticmethod
     def get_missing_issues(
         offset: int = 0, recent: bool = False, search: str = ''
@@ -970,12 +973,19 @@ class Library:
         Returns:
             List[Dict[str, Any]]: The list of volumes in the library.
         """
+        sql, order = cls._public_volumes_sql(sort, filter, descending)
+        return get_db().execute(f'{sql} ORDER BY {order}, id').fetchalldict()
+
+    @staticmethod
+    def _public_volumes_sql(sort, filter, descending, predicates=()):
         if isinstance(filter, LibraryFilter):
             sql_filter = filter.value
         elif isinstance(filter, int):
             sql_filter = f"WHERE comicvine_id = {filter}"
         else:
             sql_filter = ''
+        if predicates:
+            sql_filter += (' AND ' if sql_filter else 'WHERE ') + ' AND '.join(predicates)
 
         order = sort.value
         if descending is not None:
@@ -986,7 +996,7 @@ class Library:
             if secondary:
                 order += ',' + secondary
 
-        volumes = get_db().execute(f"""
+        sql = f"""
             WITH
                 vol_issues AS (
                     SELECT id, monitored, date
@@ -1032,11 +1042,36 @@ class Library:
                 ) AS total_size
             FROM volumes
             {sql_filter}
-            ORDER BY {order}, id;
             """
-        ).fetchalldict()
+        return sql, order
 
-        return volumes
+    @classmethod
+    def query_volumes(cls, sort, filter, descending, query, rules, page, ids_only=False):
+        cursor = get_db()
+        predicates, params = library_rule_predicates(cursor, rules)
+        if query.startswith(('4050-', 'cv:')):
+            try:
+                cv_id = to_number_cv_id((query,))[0]
+                if not -(2**63) <= cv_id < 2**63:
+                    raise ValueError
+                predicates.append('comicvine_id = ?')
+                params.append(cv_id)
+            except (ValueError, OverflowError):
+                predicates.append('0')
+        elif query:
+            cursor.connection.create_function('library_title_matches', 2,
+                lambda title, term: match_title(title, term, allow_contains=True), deterministic=True)
+            predicates.append('library_title_matches(title, ?)')
+            params.append(query)
+        sql, order = cls._public_volumes_sql(sort, filter, descending, predicates)
+        if ids_only:
+            return {'ids': [row[0] for row in cursor.execute(f'SELECT id FROM ({sql}) ORDER BY id', params)]}
+
+        total = cursor.execute(f'SELECT COUNT(*) FROM ({sql})', params).fetchone()[0]
+        page = min(page, max(1, (total + cls.PAGE_SIZE - 1) // cls.PAGE_SIZE))
+        items = cursor.execute(f'{sql} ORDER BY {order}, id LIMIT ? OFFSET ?',
+                               (*params, cls.PAGE_SIZE, (page - 1) * cls.PAGE_SIZE)).fetchalldict()
+        return {'items': items, 'page': page, 'page_size': cls.PAGE_SIZE, 'total': total}
 
     @classmethod
     def search(

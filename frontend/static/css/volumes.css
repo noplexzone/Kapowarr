@@ -111,6 +111,17 @@ main:not(
 	padding: 1.5rem;
 }
 
+#library-pagination:not([hidden]) {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-wrap: wrap;
+	gap: .75rem;
+	padding-block: .5rem;
+}
+
+#library-all-matches[hidden] { display: none; }
+
 main:has(#massedit-toggle:checked) #library-container {
 	overflow-y: hidden;
 }

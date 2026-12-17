@@ -220,7 +220,15 @@ const filterEditor = document.querySelector('#library-filter-options');
 const menus = [...document.querySelectorAll('.library-menu')];
 let customFilter = [];
 let restoringFilter = false;
-let matchingIds = [];
+let totalMatches = 0, pageNumber = 1, pageSize = 1, pageIds = [];
+const picked = new Set();
+const pager = document.querySelector('#library-pagination');
+const pageStatus = document.querySelector('#library-page-status');
+const prev = document.querySelector('#library-prev');
+const next = document.querySelector('#library-next');
+const allMatches = document.querySelector('#library-all-matches');
+const clearPicked = document.querySelector('#library-clear-selection');
+let selecting = false;
 let requestId = 0;
 let ready = false;
 let updating = false;
@@ -236,8 +244,7 @@ function checkboxes() {
 }
 
 function selectedIds() {
-	return selection.toggle.checked ? checkboxes().filter(input => input.checked)
-		.map(input => Number(input.closest('tr').dataset.id)) : [];
+	return selection.toggle.checked ? [...picked] : [];
 }
 
 function filtered() {
@@ -247,65 +254,86 @@ function filtered() {
 function syncToolbar() {
 	filterMenu.toggleAttribute('data-active', Boolean(options.filter.value || customFilter.length));
 	const count = selectedIds().length;
-	selection.select_all.checked = count > 0 && count === matchingIds.length;
-	selection.select_all.indeterminate = count > 0 && count < matchingIds.length;
-	document.querySelector('#selection-count').textContent = `${count} selected`;
+	const onPage = pageIds.filter(id => picked.has(id)).length;
+	const active = ready && !selecting && library_els.search.input.value.trim() === resultsQuery;
+	selection.select_all.checked = onPage > 0 && onPage === pageIds.length;
+	selection.select_all.indeterminate = onPage > 0 && onPage < pageIds.length;
+	selection.select_all.disabled = !active;
+	allMatches.hidden = totalMatches <= pageSize;
+	allMatches.disabled = !active || count >= totalMatches;
+	allMatches.textContent = `Select all ${totalMatches} matches`;
+	clearPicked.disabled = !active || !count;
+	checkboxes().forEach(input => {
+		input.checked = picked.has(Number(input.closest('tr').dataset.id));
+		input.disabled = !active;
+	});
+	const last = Math.max(1, Math.ceil(totalMatches / pageSize));
+	pager.hidden = last <= 1;
+	prev.disabled = !active || pageNumber <= 1;
+	next.disabled = !active || pageNumber >= last;
+	pageStatus.textContent = `Page ${pageNumber} of ${last} · ${totalMatches} series`;
+	document.querySelector('#selection-count').textContent = `${count} selected (${onPage} on this page)`;
 	selection.button.setAttribute('aria-pressed', String(selection.toggle.checked));
-	selection.button.disabled = !ready || !matchingIds.length;
-	selection.bar.querySelectorAll('[data-action]').forEach(button => button.disabled = !ready || !count);
-	deleteSelectedSeries.disabled = !ready || !count;
+	selection.button.disabled = !active || !totalMatches;
+	selection.bar.querySelectorAll('[data-action]').forEach(button => button.disabled = !active || !count);
+	deleteSelectedSeries.disabled = !active || !count;
 	const label = selection.toggle.checked ? `Update Selected (${count})` : filtered()
-		? `Update Filtered (${matchingIds.length})` : 'Update All';
+		? `Update Filtered (${totalMatches})` : 'Update All';
 	updateButton.querySelector('p').textContent = label;
 	updateButton.title = `${label} — refresh metadata and scan files`;
 	updateButton.setAttribute('aria-label', label);
-	updateButton.disabled = !ready || !matchingIds.length || updating ||
-		(selection.toggle.checked && !count) ||
-		library_els.search.input.value.trim() !== resultsQuery;
+	updateButton.disabled = !active || !totalMatches || updating || (selection.toggle.checked && !count);
 }
 
-async function fetchLibrary(api_key) {
+function queryLibrary(apiKey, query, page, idsOnly = false) {
+	return sendAPI('POST', '/library/volumes/query', apiKey, {
+		sort: options.sort.value, filter: options.filter.value, direction: direction.value
+	}, {query, page, rules: customFilter, ids_only: idsOnly}).then(response => response?.json());
+}
+
+async function fetchLibrary(api_key, target = 1, paging = false) {
 	if (restoringFilter) return;
 	const id = ++requestId;
-	ready = false;
-	matchingIds = [];
-	checkboxes().forEach(input => input.checked = false);
+	ready = selecting = false;
+	if (!paging) picked.clear();
 	syncToolbar();
 	library_els.mass_edit.progress.innerText = '';
-	showLibraryPage(library_els.pages.loading);
-
-	const params = {
-		sort: library_els.view_options.sort.value,
-		filter: options.filter.value,
-		direction: direction.value
-	};
+	if (!paging) showLibraryPage(library_els.pages.loading);
 	const query = library_els.search.input.value.trim();
-	if (query !== '')
-		params.query = encodeURIComponent(query);
-
 	const emptyMessage = document.querySelector('#library-empty-message');
 	try {
-		const json = await fetchAPI('/volumes', api_key, params);
+		const json = await queryLibrary(api_key, query, target);
 		if (id !== requestId || !json) return;
-		const volumes = json.result.filter(volume => customFilter.every(rule => matchesLibraryRule(volume, rule)));
+		const {items, page, page_size, total} = json.result;
 		resultsQuery = query;
-		matchingIds = volumes.map(volume => volume.id);
-		if (!matchingIds.length) {
+		pageNumber = page;
+		pageSize = page_size;
+		totalMatches = total;
+		pageIds = items.map(volume => volume.id);
+		if (!items.length) {
+			picked.clear();
 			emptyMessage.textContent = filtered() ? 'No matching series' : 'Library is empty';
 			selection.toggle.checked = false;
 			showLibraryPage(library_els.pages.empty);
 		} else {
-			populateLibrary(volumes, api_key);
+			populateLibrary(items, api_key);
 			showLibraryPage(library_els.pages.view);
 		}
 		ready = true;
-	} catch (error) {
+		if (paging) report('');
+	} catch {
 		if (id !== requestId) return;
-		emptyMessage.textContent = 'Could not load the library';
-		showLibraryPage(library_els.pages.empty);
+		if (paging) {
+			ready = true;
+			report('Could not load that page. Try again.');
+		} else {
+			emptyMessage.textContent = 'Could not load the library';
+			showLibraryPage(library_els.pages.empty);
+		}
 	}
 	syncToolbar();
-};
+	if (paging && ready && pageIds.length && !pager.hidden) pageStatus.focus();
+}
 
 function searchLibrary() {
 	usingApiKey().then(api_key => fetchLibrary(api_key));
@@ -412,40 +440,6 @@ function presetRules(preset) {
 		root && {field: 'root_folder', operator: 'eq', value: Number(root)},
 		missing && {field: 'missing_issues', operator: 'gt', value: 0}
 	].filter(Boolean);
-}
-
-function matchesLibraryRule(volume, {field, operator, value}) {
-	const kind = ruleFields[field]?.kind;
-	let current = volume[field];
-	switch (field) {
-		case 'wanted': current = volume.issue_count_monitored > volume.issues_downloaded_monitored; break;
-		case 'size_mib': current = Math.floor((volume.total_size || 0) / 1048576); break;
-		case 'issue_progress': current = volume.issue_count ? Math.floor(100 * volume.issues_downloaded / volume.issue_count) : null; break;
-	}
-	if (kind === 'root' && value < 1) return false;
-	if (kind === 'text') {
-		current = String(current ?? '').trim().toLowerCase();
-		value = String(value).toLowerCase();
-	} else if (current == null || current === '') {
-		return false;
-	} else {
-		current = kind === 'boolean' ? Boolean(current) : Number(current);
-	}
-	switch (operator) {
-		case 'eq': return current === value;
-		case 'ne': return current !== value;
-		case 'contains': return current.includes(value);
-		case 'not_contains': return !current.includes(value);
-		case 'starts': return current.startsWith(value);
-		case 'not_starts': return !current.startsWith(value);
-		case 'ends': return current.endsWith(value);
-		case 'not_ends': return !current.endsWith(value);
-		case 'gt': return current > value;
-		case 'gte': return current >= value;
-		case 'lt': return current < value;
-		case 'lte': return current <= value;
-		default: return false;
-	}
 }
 
 function closeLibraryMenu(menu) {
@@ -684,16 +678,43 @@ pageApiKey
 	library_els.search.clear.onclick =
 		e => clearSearch(api_key);
 
+	prev.onclick = () => fetchLibrary(api_key, pageNumber - 1, true);
+	next.onclick = () => fetchLibrary(api_key, pageNumber + 1, true);
+	clearPicked.onclick = () => { picked.clear(); syncToolbar(); };
+	async function resolveMatches(view) {
+		const json = await queryLibrary(api_key, resultsQuery, pageNumber, true);
+		if (!json || view !== requestId || library_els.search.input.value.trim() !== resultsQuery) return [];
+		return json.result.ids;
+	}
+	allMatches.onclick = async () => {
+		const view = requestId;
+		selecting = true;
+		syncToolbar();
+		try {
+			const ids = await resolveMatches(view);
+			if (!ids.length || !window.confirm(`Select all ${ids.length} matching series across all pages?`)) return;
+			picked.clear();
+			ids.forEach(id => picked.add(id));
+		} catch {
+			if (view === requestId) report('Could not select all matching series.');
+		} finally {
+			if (view === requestId) { selecting = false; syncToolbar(); }
+		}
+	};
 	updateButton.onclick = async () => {
 		if (updateButton.disabled) return;
-		const selected = selectedIds();
-		const ids = selection.toggle.checked ? selected : matchingIds.slice();
-		if (!ids.length) return;
-		const scoped = selected.length > 0 || filtered();
+		const view = requestId;
+		const isSelected = selection.toggle.checked;
+		const scoped = isSelected || filtered();
+		let ids = selectedIds();
 		updating = true;
 		report('');
 		syncToolbar();
 		try {
+			if (!isSelected && scoped) {
+				ids = await resolveMatches(view);
+				if (selection.toggle.checked || !ids.length || !window.confirm(`Refresh all ${ids.length} matching series across all pages?`)) return;
+			}
 			const response = await sendAPI('POST', '/system/tasks', api_key, {}, scoped
 				? { cmd: 'update_volumes', volume_ids: ids }
 				: { cmd: 'update_all', allow_skipping: false });
@@ -802,7 +823,7 @@ pageApiKey
 
 	selection.button.onclick = selection.cancel.onclick = () => {
 		selection.toggle.checked = !selection.toggle.checked;
-		if (!selection.toggle.checked) checkboxes().forEach(input => input.checked = false);
+		if (!selection.toggle.checked) picked.clear();
 		syncToolbar();
 	};
 	library_els.mass_edit.bar.querySelectorAll('.action-divider > button[data-action]').forEach(
@@ -861,8 +882,15 @@ library_els.search.container.onsubmit = event => {
 	searchLibrary();
 };
 library_els.search.input.oninput = syncToolbar;
-library_els.views.table.addEventListener('change', syncToolbar);
+library_els.views.table.addEventListener('change', event => {
+	if (!event.target.matches('input[type="checkbox"]')) return;
+	const id = Number(event.target.closest('tr').dataset.id);
+	if (event.target.checked) picked.add(id);
+	else picked.delete(id);
+	syncToolbar();
+});
 selection.select_all.onchange = () => {
-	checkboxes().forEach(input => input.checked = selection.select_all.checked);
+	const checked = selection.select_all.checked;
+	pageIds.forEach(id => checked ? picked.add(id) : picked.delete(id));
 	syncToolbar();
 };

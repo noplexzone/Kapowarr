@@ -1,5 +1,6 @@
 """Shared, named library filters and their typed condition schema."""
 from json import dumps, loads
+from operator import eq, ge, gt, le, lt, ne
 from sqlite3 import IntegrityError
 from typing import Any, Dict, List, Optional
 
@@ -37,7 +38,7 @@ FIELDS = {
 }
 
 
-def _normalize_rules(rules):
+def _normalize_rules(rules, *, allow_removed_roots=False):
     if not isinstance(rules, list) or not 1 <= len(rules) <= MAX_RULES:
         raise InvalidKeyValue('rules')
     result = []
@@ -58,10 +59,55 @@ def _normalize_rules(rules):
         elif kind == 'boolean':
             if type(value) is not bool:
                 raise InvalidKeyValue('rules')
-        elif type(value) is not int or not spec.get('min', int(kind == 'root')) <= value <= spec.get('max', 2**53 - 1):
-            raise InvalidKeyValue('rules')
+        else:
+            minimum = -(2**53 - 1) if kind == 'root' and allow_removed_roots else spec.get('min', int(kind == 'root'))
+            if type(value) is not int or not minimum <= value <= spec.get('max', 2**53 - 1):
+                raise InvalidKeyValue('rules')
         result.append({'field': field, 'operator': op, 'value': value})
     return result
+
+
+_RULE_EXPRESSIONS = {
+    'wanted': '(issue_count_monitored > issues_downloaded_monitored)',
+    'issue_progress': '(100 * issues_downloaded / NULLIF(issue_count, 0))',
+    'size_mib': '(COALESCE(total_size, 0) / 1048576)',
+}
+_NUMBER_COMPARISONS = {'eq': eq, 'ne': ne, 'gt': gt, 'gte': ge, 'lt': lt, 'lte': le}
+
+
+def _matches_rule(current, kind, operator, value):
+    if kind == 'text':
+        current = (current or '').strip().lower()
+        value = value.lower()
+        if operator in ('eq', 'ne'):
+            return _NUMBER_COMPARISONS[operator](current, value)
+        negative = operator.startswith('not_')
+        operation = operator.removeprefix('not_')
+        matches = (value in current if operation == 'contains' else
+                   current.startswith(value) if operation == 'starts' else current.endswith(value))
+        return matches != negative
+    if current is None:
+        return False
+    return _NUMBER_COMPARISONS[operator](current, value)
+
+
+def library_rule_predicates(cursor, raw_rules):
+    """Return validated, parameterized WHERE terms over the public volume query."""
+    if raw_rules == []:
+        return [], []
+    rules = _normalize_rules(raw_rules, allow_removed_roots=True)
+    cursor.connection.create_function('library_rule_matches', 4, _matches_rule, deterministic=True)
+    clauses, parameters = [], []
+    for rule in rules:
+        field, operator, value = rule['field'], rule['operator'], rule['value']
+        kind = FIELDS[field]['kind']
+        if kind == 'root':
+            # Both equality and inequality fail closed for an unavailable root.
+            clauses.append('(?>0 AND EXISTS (SELECT 1 FROM root_folders WHERE id=?))')
+            parameters.extend((value, value))
+        clauses.append(f'library_rule_matches({_RULE_EXPRESSIONS.get(field, field)}, ?, ?, ?)')
+        parameters.extend((kind, operator, value))
+    return clauses, parameters
 
 
 def list_library_filters() -> List[Dict[str, Any]]:

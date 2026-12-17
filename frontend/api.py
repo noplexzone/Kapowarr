@@ -1324,6 +1324,30 @@ def api_volumes():
         return return_api(volume_info, code=201)
 
 
+@api.route('/library/volumes/query', methods=['POST'])
+@error_handler
+@auth
+def api_library_volumes_query():
+    """Read-only query. JSON keeps multi-rule filters out of the URL."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise InvalidKeyValue('query')
+    sort = extract_key(request, 'sort', False)
+    filter = extract_key(request, 'filter', False)
+    direction = request.args.get('direction')
+    if direction not in (None, 'asc', 'desc'):
+        raise InvalidKeyValue('direction', direction)
+    query, page, ids_only = data.get('query', ''), data.get('page', 1), data.get('ids_only', False)
+    if not isinstance(query, str) or len(query) > 2048:
+        raise InvalidKeyValue('query')
+    if type(page) is not int or page < 1:
+        raise InvalidKeyValue('page')
+    if type(ids_only) is not bool:
+        raise InvalidKeyValue('ids_only')
+    return return_api(Library.query_volumes(sort, filter, None if direction is None else direction == 'desc',
+                                           query, data.get('rules', []), page, ids_only))
+
+
 @api.route('/library/filters', methods=['GET', 'POST'])
 @error_handler
 @auth

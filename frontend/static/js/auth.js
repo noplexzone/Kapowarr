@@ -1,4 +1,4 @@
-async function usingApiKey(redirect=true) {
+async function usingApiKey(redirect=true, signal) {
 	const key_data = JSON.parse(localStorage.getItem('kapowarr'));
 
 	if (key_data.api_key === null
@@ -7,7 +7,8 @@ async function usingApiKey(redirect=true) {
 		return fetch(`${url_base}/api/auth`, {
 			'method': 'POST',
 			'headers': {'Content-Type': 'application/json'},
-			'body': '{}'
+			'body': '{}',
+			signal
 		})
 			.then(response => {
 				if (!response.ok) return Promise.reject(response.status);
@@ -20,6 +21,7 @@ async function usingApiKey(redirect=true) {
 				return json.result.api_key;
 			})
 			.catch(e => {
+				if (signal?.aborted) throw e;
 				if (e === 401) {
 					if (redirect) window.location.href = `${url_base}/login?redirect=${window.location.pathname}`;
 					else return null;

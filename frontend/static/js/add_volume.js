@@ -55,7 +55,7 @@ function buildResults(results, api_key) {
 		entry.dataset.comicvine_id = result.comicvine_id;
 		entry.dataset._translated = result.translated;
 		entry.dataset._title = result.title;
-		entry.dataset._year = result.year || '';
+		entry.dataset._year = result.year;
 		entry.dataset._volume_number = result.volume_number;
 		entry.dataset._publisher = result.publisher || '';
 		entry.dataset._issue_count = result.issue_count;
@@ -194,63 +194,63 @@ function buildResults(results, api_key) {
 	applyFilters();
 };
 
-function search(reset_url_params=true) {
-	if (!SearchEls.msgs.blocked.classList.contains('hidden'))
+let activeSearch;
+const rootCheckSignal = AbortSignal.timeout(5000);
+const rootCheck = usingApiKey(true, rootCheckSignal)
+	.then(apiKey => apiKey && fetchAPI('/rootfolder', apiKey, {}, true, rootCheckSignal))
+	.then(json => json?.result.length === 0)
+	.catch(() => false);  // The add dialog checks again before allowing a write.
+
+function showSearchState(state) {
+	hide([...Object.values(SearchEls.msgs), SearchEls.search_results],
+		[state === 'results' ? SearchEls.search_results : SearchEls.msgs[state]]);
+}
+
+async function search(saveHistory = true) {
+	const query = SearchEls.search_bar.input.value.trim();
+	if (saveHistory) setURLParams(query);
+	activeSearch?.abort();
+	activeSearch = undefined;
+	if (!query) {
+		showSearchState('explain');
+		if (await rootCheck && !activeSearch) showSearchState('blocked');
 		return;
+	}
 
-	SearchEls.search_bar.input.blur();
-
-	hide([
-		SearchEls.msgs.empty,
-		SearchEls.msgs.explain,
-		SearchEls.msgs.failed,
-		SearchEls.msgs.rate_limited,
-		SearchEls.search_results
-	], [
-		SearchEls.msgs.loading
-	]);
-
-    if (reset_url_params)
-        emptyParams();
-
-    usingApiKey().then(api_key => {
-		const query = SearchEls.search_bar.input.value;
-		fetchAPI('/volumes/search', api_key, {query: query})
-		.then(json => {
-
-			buildResults(json.result, api_key);
-
-			if (!SearchEls.search_results.querySelector('button:not(.filter-bar)'))
-				hide([SearchEls.msgs.loading], [SearchEls.msgs.empty]);
-			else
-				hide([SearchEls.msgs.loading], [SearchEls.search_results]);
-		})
-		.catch(e => {
-			if (e.status === 400)
-				hide([SearchEls.msgs.loading], [SearchEls.msgs.failed]);
-			else if (e.status === 509)
-				hide([SearchEls.msgs.loading], [SearchEls.msgs.rate_limited]);
-			else
-				console.log(e);
-		});
-	});
-};
-
-function clearSearch(e) {
-	hide([
-		SearchEls.search_results,
-		SearchEls.msgs.empty,
-		SearchEls.msgs.failed,
-		SearchEls.msgs.rate_limited
-	], [
-		SearchEls.msgs.explain
-	]);
-	SearchEls.search_results
-        .querySelectorAll('button:not(.filter-bar)')
-        .forEach(e => e.remove());
-	SearchEls.search_bar.input.value = '';
-    setURLParams();
-};
+	const request = activeSearch = new AbortController();
+	const timeout = setTimeout(() => request.abort(), 20000);
+	showSearchState('loading');
+	try {
+		const noRootFolders = await rootCheck;
+		if (activeSearch !== request) return;
+		if (noRootFolders) {
+			showSearchState('blocked');
+			return;
+		}
+		const apiKey = await usingApiKey(true, request.signal);
+		if (activeSearch !== request) return;
+		if (!apiKey) throw new Error('API key unavailable');
+		const json = await searchCatalog(query, apiKey, request.signal);
+		if (activeSearch !== request) return;
+		buildResults(json.result, apiKey);
+		showSearchState(json.result.length ? 'results' : 'empty');
+	} catch (error) {
+		if (activeSearch !== request) return;
+		if (error.status === 509 || error.status === 429) {
+			showSearchState('rate_limited');
+			return;
+		}
+		document.querySelector('#search-error-message').textContent = request.signal.aborted
+			? 'The search timed out. Try again.'
+			: error.status === 400
+				? 'Check the Comic Vine API key in Settings → General, then try again.'
+				: 'Could not search Comic Vine. Check your connection or try again shortly.';
+		showSearchState('failed');
+	} finally {
+		clearTimeout(timeout);
+		if (activeSearch === request) activeSearch = undefined;
+	}
+}
 
 function applyFilters() {
 	const translation = SearchEls.filters.translations.value,
@@ -263,8 +263,6 @@ function applyFilters() {
 			SearchEls.filters.volume_number.value || 'Volume '
 			).split('Volume ')[1],
 		publisher = SearchEls.filters.publisher.value;
-
-	setLocalStorage({'translated_filter': translation, 'add_volume_tpb_filter': tpb});
 
 	let filter = '';
 
@@ -281,99 +279,78 @@ function applyFilters() {
 	if (volume_number !== '')
 		filter += `[data-_volume_number="${volume_number}"]`;
 	if (publisher !== '')
-		filter += `[data-_publisher="${publisher}"]`;
+		filter += `[data-_publisher="${CSS.escape(publisher)}"]`;
 
 	const entries = SearchEls.search_results.querySelectorAll('.search-entry');
 	const visible = SearchEls.search_results.querySelectorAll(`.search-entry${filter}`);
 	hide(entries, visible);
 	SearchEls.filtered_empty.classList.toggle('hidden', !entries.length || !!visible.length);
-
-    setURLParams();
 };
 
 //
 // URL params
 //
-function emptyParams() {
-    history.pushState(
-        {}, "",
-        window.location.origin + window.location.pathname
-    );
-};
+const filterParams = {t: 'translations', y: 'year', i: 'issue_count',
+	v: 'volume_number', p: 'publisher', tpb: 'tpb'};
 
-function setURLParams() {
-    const params = new URLSearchParams();
-
-    if (SearchEls.search_bar.input.value === "") {
-        emptyParams();
-        return;
-    };
-
-    if (SearchEls.search_bar.input.value)
-        params.set('q', SearchEls.search_bar.input.value);
-    if (SearchEls.filters.translations.value)
-        params.set('t', SearchEls.filters.translations.value);
-    if (SearchEls.filters.year.value)
-        params.set('y', SearchEls.filters.year.value);
-    if (SearchEls.filters.issue_count.value)
-        params.set('i', SearchEls.filters.issue_count.value);
-    if (SearchEls.filters.volume_number.value)
-        params.set('v', SearchEls.filters.volume_number.value);
-    if (SearchEls.filters.publisher.value)
-        params.set('p', SearchEls.filters.publisher.value);
-    params.set('tpb', SearchEls.filters.tpb.value);
-
-    history.pushState({}, "", `?${params.toString()}`);
-};
-
-function processURLParams() {
-    const params = new URLSearchParams(window.location.search);
-
-    const query = params.get('q');
-    if ((query || null) === null)
-        return;
-    SearchEls.search_bar.input.value = query;
-
-    search(reset_url_params=false);
-};
+function setURLParams(query, replace = false) {
+	const params = new URLSearchParams();
+	if (query) {
+		params.set('q', query);
+		for (const [param, filter] of Object.entries(filterParams)) {
+			const value = SearchEls.filters[filter].value;
+			if (value) params.set(param, value);
+		}
+	}
+	const path = window.location.pathname + (params.size ? `?${params}` : '');
+	if (path !== window.location.pathname + window.location.search) {
+		if (replace) history.replaceState(null, '', path);
+		else history.pushState(null, '', path);
+	}
+}
 
 function processURLFilters() {
-    const params = new URLSearchParams(window.location.search);
+	const params = new URLSearchParams(window.location.search);
+	const prefs = getLocalStorage('translated_filter', 'add_volume_tpb_filter');
+	for (const [param, filter] of Object.entries(filterParams)) {
+		const select = SearchEls.filters[filter];
+		const fallback = filter === 'translations' ? prefs.translated_filter
+			: filter === 'tpb' ? prefs.add_volume_tpb_filter : '';
+		const value = params.get(param) ?? fallback;
+		select.value = [...select.options].some(option => option.value === value)
+			? value : select.options[0]?.value ?? '';
+	}
+}
 
-    if (params.get('t'))
-        SearchEls.filters.translations.value = params.get('t');
-    if (params.get('y'))
-        SearchEls.filters.year.value = params.get('y');
-    if (params.get('i'))
-        SearchEls.filters.issue_count.value = params.get('i');
-    if (params.get('v'))
-        SearchEls.filters.volume_number.value = params.get('v');
-    if (params.get('p'))
-        SearchEls.filters.publisher.value = params.get('p');
-    if (['all', 'hide'].includes(params.get('tpb')))
-        SearchEls.filters.tpb.value = params.get('tpb');
+function processURLParams() {
+	SearchEls.search_bar.input.value = new URLSearchParams(window.location.search).get('q') ?? '';
+	processURLFilters();
+	search(false);
+}
+
+SearchEls.search_bar.cancel.onclick = () => {
+	SearchEls.search_bar.input.value = '';
+	search();
+	processURLFilters();
+	SearchEls.search_bar.input.focus();
+};
+SearchEls.search_bar.bar.onsubmit = event => {
+	event.preventDefault();
+	search();
+};
+document.querySelector('#search-retry-button').onclick = () => {
+	SearchEls.search_bar.input.focus();
+	processURLParams();
 };
 
-// Share the same dialog with Discover.
-usingApiKey().then(async apiKey => {
-	if (apiKey && !(await loadAddVolumeRoots(apiKey))) hide([], [SearchEls.msgs.blocked]);
-});
+for (const select of Object.values(SearchEls.filters)) {
+	select.onchange = () => {
+		setLocalStorage({translated_filter: SearchEls.filters.translations.value,
+			add_volume_tpb_filter: SearchEls.filters.tpb.value});
+		applyFilters();
+		setURLParams(new URLSearchParams(window.location.search).get('q'), true);
+	};
+}
 
-SearchEls.search_bar.cancel.onclick = clearSearch;
-SearchEls.search_bar.bar.action = 'javascript:search();';
-
-SearchEls.filters.translations.onchange =
-SearchEls.filters.tpb.onchange =
-SearchEls.filters.publisher.onchange =
-SearchEls.filters.volume_number.onchange =
-SearchEls.filters.year.onchange =
-SearchEls.filters.issue_count.onchange =
-	e => applyFilters();
-
-const translated_filter = getLocalStorage('translated_filter')['translated_filter'];
-SearchEls.filters.translations
-    .querySelector(`option[value="${translated_filter}"]`)
-    .setAttribute('selected', '');
-
-SearchEls.filters.tpb.value = getLocalStorage('add_volume_tpb_filter').add_volume_tpb_filter === 'hide' ? 'hide' : 'all';
+window.addEventListener('popstate', processURLParams);
 processURLParams();

@@ -88,9 +88,8 @@ async function openAddVolume(volume, apiKey, onAdded, trigger) {
 	addButton.disabled = !roots.length;
 	try {
 		// Discover cards don't carry all the naming fields. Look up only the selected series.
-		const metadata = volume.volume_number != null ? volume : (await fetchAPI('/volumes/search', apiKey, {
-			query: `cv:${volume.comicvine_id}`
-		}))?.result.find(result => result.comicvine_id === volume.comicvine_id);
+		const metadata = volume.volume_number != null ? volume : (await searchCatalog(`cv:${volume.comicvine_id}`, apiKey))
+			?.result.find(result => result.comicvine_id === volume.comicvine_id);
 		if (!metadata || addSelection !== selection || !addDialog.open) return;
 		if (metadata !== volume) renderAddComicMetadata(metadata, fallbackCover);
 		if (!roots.length) return;

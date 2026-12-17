@@ -252,7 +252,7 @@ function searchCV() {
 	usingApiKey()
 	.then(api_key => {
 		liEls.search.results.innerHTML = '';
-		fetchAPI('/volumes/search', api_key, {query: input.value})
+		searchCatalog(input.value, api_key)
 		.then(json => {
 			json.result.forEach(result => {
 				const entry = liEls.preBuild.searchResult.cloneNode(true);

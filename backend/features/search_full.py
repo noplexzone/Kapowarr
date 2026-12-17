@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 
 from asyncio import gather, run
+from math import isfinite
 from typing import Callable, Dict, List, Set, Tuple, TypedDict, TypeVar, Union
 
 from backend.base.custom_exceptions import ExternalClientNotFound
@@ -21,6 +22,25 @@ from backend.implementations.quality_profiles import volume_profile
 from backend.implementations.query_builder_manager import QueryBuilders
 from backend.implementations.search_action_planner import SearchActionPlanner
 from backend.implementations.volumes import Volume
+
+
+INVALID_ISSUE_RANGE = 'Invalid issue number or range'
+
+
+def _valid_issue_number(number) -> bool:
+    def finite(value):
+        # Integers from filename parsing are small; reject unusual adapter data too.
+        try:
+            return type(value) in (int, float) and isfinite(value)
+        except OverflowError:
+            return False
+
+    if number is None:
+        return True  # An unnumbered release can still be a special edition.
+    if isinstance(number, tuple):
+        return (len(number) == 2 and all(map(finite, number))
+                and number[0] <= number[1] and finite(number[1] - number[0]))
+    return finite(number)
 
 
 class IndexerTeam(TypedDict):
@@ -101,7 +121,7 @@ class SearchCoordinator:
         result: MatchedSearchResultData,
         issue_year: Union[int, None] = None,
         calculated_issue_number: Union[float, None] = None
-    ) -> List[int]:
+    ) -> List[float]:
         """Give a search result a rank, to sort it on.
 
         Args:
@@ -116,8 +136,12 @@ class SearchCoordinator:
                 Defaults to None.
 
         Returns:
-            List[int]: A list of numbers which determines the ranking of the result.
+            List[float]: A list of numbers which determines the ranking of the result.
         """
+        if (result.get('match_issue') == INVALID_ISSUE_RANGE
+                or not _valid_issue_number(result['issue_number'])):
+            return [2]  # After both matches (0) and ordinary non-matches (1).
+
         title = self.volume_data.title
         volume_number = self.volume_data.volume_number
         year = self.volume_data.year
@@ -169,7 +193,7 @@ class SearchCoordinator:
         if calculated_issue_number is not None:
             # Search was for issue
             if (
-                isinstance(result['issue_number'], float)
+                isinstance(result['issue_number'], (int, float))
                 and calculated_issue_number == result['issue_number']
             ):
                 # Issue number is direct match
@@ -209,7 +233,7 @@ class SearchCoordinator:
                     (result['issue_number'][1] - result['issue_number'][0] + 1)
                 )
 
-            elif isinstance(result['issue_number'], float):
+            elif isinstance(result['issue_number'], (int, float)):
                 rating.append(1)
                 rating.append(result["issue_number"])
 
@@ -291,6 +315,7 @@ class SearchCoordinator:
         for issue in self.issue_data:
             issues_by_number.setdefault(issue.calculated_issue_number, []).append(issue)
         repeated = {number: issues for number, issues in issues_by_number.items() if len(issues) > 1}
+        rejected = {}
 
         while self.indexers and self.wanted_issues:
             all_results = await self._run_iteration()
@@ -327,6 +352,16 @@ class SearchCoordinator:
                         self.volume_data,
                         indexer_result
                     )
+
+                    if not _valid_issue_number(indexer_result['issue_number']):
+                        # A later valid result for the same link must still qualify.
+                        entry = dict(indexer_result, issue_number=None, match=False,
+                                     match_issue=INVALID_ISSUE_RANGE, search_only=True,
+                                     download_type=team['indexer'].download_type.value,
+                                     quality_score=0)
+                        entry.pop('_nzb_url', None)
+                        rejected.setdefault(entry['link'], entry)
+                        continue
 
                     is_duplicate = indexer_result["link"] in self.found_links
 
@@ -389,6 +424,8 @@ class SearchCoordinator:
             for indexer in self.indexers
         ))
 
+        self.found_results.extend(entry for link, entry in rejected.items()
+                                  if link not in self.found_links)
         self.found_results.sort(key=lambda r: self._rank_search_result(
             r, issue_year, calculated_issue_number
         ))

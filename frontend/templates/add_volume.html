@@ -55,17 +55,17 @@
 			<br>
 			<p>You can also search using the CV ID of a volume. e.g. 'cv:4050-2127', 'cv:2127' or '4050-2127'</p>
 		</section>
-		<section id="search-empty" class="hidden">
+		<section id="search-empty" class="hidden" role="status">
 			<p>No results</p>
 		</section>
-		<section id="search-loading" class="hidden">
+		<section id="search-loading" class="hidden" role="status">
 			<p>Searching...</p>
 		</section>
 		<section id="search-failed" class="hidden">
-			<p>The Comic Vine api key is not set or is invalid</p>
-			<p>Please set a working Comic Vine api key at Settings -> General -> Comic Vine API</p>
+			<p id="search-error-message" role="alert"></p>
+			<button type="button" id="search-retry-button">Retry search</button>
 		</section>
-		<section id="search-rate-limited" class="hidden">
+		<section id="search-rate-limited" class="hidden" role="status">
 			<p>ComicVine API rate limit reached</p>
 			<p>Please wait a while before searching again</p>
 		</section>

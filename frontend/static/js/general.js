@@ -21,13 +21,13 @@ function hide(to_hide, to_show=null) {
 		to_show.forEach(el => el.classList.remove('hidden'));
 };
 
-async function fetchAPI(endpoint, api_key, params={}, json_return=true) {
+async function fetchAPI(endpoint, api_key, params={}, json_return=true, signal) {
 	let formatted_params = '';
 	if (Object.keys(params).length) {
 		formatted_params = '?' + Object.entries(params).map(p => p.join('=')).join('&');
 	};
 
-	return fetch(`${url_base}/api${endpoint}${formatted_params}`, {headers: {'X-Api-Key': api_key}})
+	return fetch(`${url_base}/api${endpoint}${formatted_params}`, {headers: {'X-Api-Key': api_key}, signal})
 	.then(response => {
 		if (!response.ok) return Promise.reject(response);
 		if (json_return)
@@ -44,6 +44,11 @@ async function fetchAPI(endpoint, api_key, params={}, json_return=true) {
 		};
 	});
 };
+
+function searchCatalog(query, apiKey, signal) {
+	const params = new URLSearchParams({query});
+	return fetchAPI(`/volumes/search?${params}`, apiKey, {}, true, signal);
+}
 
 async function sendAPI(method, endpoint, api_key, params={}, body={}) {
 	let formatted_params = '';

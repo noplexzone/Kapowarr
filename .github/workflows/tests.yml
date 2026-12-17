@@ -39,6 +39,13 @@ jobs:
           for script in frontend/static/js/*.js; do node --check "$script" || exit 1; done
           python -m unittest discover -s ./tests -p '*.py'
         name: Run Tests
+      - name: Check shared shell and library in Chromium
+        if: matrix.python-version == '3.13'
+        run: |
+          python -m pip install playwright==1.58.0
+          python -m playwright install --with-deps chromium
+          python -m qa.shared_shell_browser
+          python -m qa.library_pagination_browser
 
   container:
     runs-on: ubuntu-latest

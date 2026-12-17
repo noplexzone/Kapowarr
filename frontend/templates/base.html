@@ -14,15 +14,12 @@
 
 	<link rel="shortcut icon" href="{{ url_for('static', filename='img/favicon.svg') }}" type="image/x-icon">
 
-	<link rel="preconnect" href="https://fonts.googleapis.com">
-	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-	<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
 
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/general.css') }}">
 	<script src="{{ url_for('static', filename='js/theme.js') }}" defer></script>
 	{% block css %}
 	{% endblock css %}
-	<script src="https://cdn.socket.io/4.7.5/socket.io.min.js" integrity="sha384-2huaZvOR9iDzHqslqwpR87isEmrfxqyWOF7hr7BY6KG0+hVKLoEXMPUJw3ynWuhO" crossorigin="anonymous"></script>
+	<script src="{{ url_for('static', filename='vendor/socket.io/4.7.5/socket.io.min.js') }}" integrity="sha384-2huaZvOR9iDzHqslqwpR87isEmrfxqyWOF7hr7BY6KG0+hVKLoEXMPUJw3ynWuhO" defer></script>
 	<script src="{{ url_for('static', filename='js/auth.js') }}"></script>
 	<script src="{{ url_for('static', filename='js/general.js') }}" defer></script>
 	<script src="{{ url_for('static', filename='js/task_activity.js') }}" defer></script>
@@ -55,7 +52,7 @@
 
 	<header>
 		<div class="menu-title-container">
-			<button id="toggle-nav" aria-label="Toggle menu" aria-hidden="true">
+			<button id="toggle-nav" type="button" aria-label="Main menu" aria-controls="nav-bar" aria-expanded="false">
 				<img src="{{url_base}}/static/img/menu.svg" alt="">
 			</button>
 			<a href="{{url_base}}/" aria-label="Go to homepage">
@@ -82,7 +79,7 @@
 
 	<div class="nav-main">
 		<div id="nav-bar">
-			<nav>
+			<nav aria-label="Main navigation">
 				<a
 					href="{{url_base}}/"
 					class="{% if request.path == '/' or request.path.startswith('/volumes/') %}current-nav{% endif %}"

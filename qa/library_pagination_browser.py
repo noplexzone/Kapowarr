@@ -37,6 +37,8 @@ def exercise(base):
             request = request_route.request
             if not request.url.startswith(base + '/'):
                 return request_route.abort()
+            if request.url.startswith(base + '/api/socket.io/'):
+                return request_route.continue_()
             if request.method == 'POST' and request.url.endswith(('/api/masseditor', '/api/system/tasks')):
                 writes.append(request.post_data_json)
                 return request_route.fulfill(json={'error': None, 'result': None})

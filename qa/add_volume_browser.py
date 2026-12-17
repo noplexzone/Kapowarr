@@ -33,6 +33,8 @@ def smoke(base):
         if request.redirected_from or f'{target.scheme}://{target.netloc}' != origin:
             return route.abort()
         path = target.path
+        if path.endswith('/socket.io.min.js'):
+            return route.abort()
         if path == '/qa/api/volumes/search' and request.method == 'GET':
             term = parse_qs(target.query)['query'][0]
             seen.append(term)

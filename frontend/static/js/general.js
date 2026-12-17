@@ -406,5 +406,38 @@ const pageApiKey = usingApiKey()
 	return api_key;
 });
 
-document.querySelector('#toggle-nav').onclick = e =>
-	document.querySelector('#nav-bar').classList.toggle('show-nav');
+function initMobileNavigation() {
+	const toggle = document.querySelector('#toggle-nav');
+	const panel = document.querySelector('#nav-bar');
+	const mobile = matchMedia('(max-width: 720px)');
+	const isOpen = () => toggle.getAttribute('aria-expanded') === 'true';
+	const setOpen = open => {
+		panel.classList.toggle('show-nav', open);
+		toggle.setAttribute('aria-expanded', String(open));
+	};
+	const isInside = target => toggle.contains(target) || panel.contains(target);
+
+	toggle.addEventListener('click', () => {
+		if (!mobile.matches) return;
+		setOpen(!isOpen());
+		if (isOpen()) panel.querySelector('a')?.focus();
+	});
+	document.addEventListener('keydown', event => {
+		if (event.key !== 'Escape' || event.defaultPrevented || !isOpen()) return;
+		event.preventDefault();
+		setOpen(false);
+		toggle.focus();
+	});
+	document.addEventListener('focusin', event => {
+		if (isOpen() && !isInside(event.target)) setOpen(false);
+	});
+	document.addEventListener('click', event => {
+		if (!isOpen() || isInside(event.target)) return;
+		const restoreFocus = document.activeElement === document.body || panel.contains(document.activeElement);
+		setOpen(false);
+		if (restoreFocus) toggle.focus();
+	});
+	mobile.addEventListener('change', () => setOpen(false));
+}
+
+initMobileNavigation();
